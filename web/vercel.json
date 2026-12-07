@@ -4,7 +4,7 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- . ../README.md ../CONTRIBUTING.md ../docs",
+  "ignoreCommand": "p=${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}; if git cat-file -e \"$p^{commit}\" 2>/dev/null; then git diff --quiet \"$p\" HEAD -- . ../README.md ../CONTRIBUTING.md ../docs; else false; fi",
   "trailingSlash": true,
   "headers": [
     {
