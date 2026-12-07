@@ -29,6 +29,8 @@ pub fn validate(group: &str, kind: &str, obj: &Value, old: Option<&Value>) -> Ve
         ("", "ReplicationController") => pod_template(obj.pointer("/spec/template"), "spec.template", &mut errs),
         ("", "Pod") => pod_spec(obj.get("spec"), "spec", &mut errs),
         ("", "Service") => service(obj, &mut errs),
+        ("", "Endpoints") => endpoints(obj, &mut errs),
+        ("discovery.k8s.io", "EndpointSlice") => endpoint_slice(obj, &mut errs),
         _ => {}
     }
     match (group, kind) {
@@ -385,6 +387,55 @@ fn container_ports(ports: Option<&Value>, path: &str, errs: &mut Vec<String>) {
 }
 
 /// `ValidateService`'s type and ports.
+fn endpoint_port(path: &str, port: Option<&Value>, errs: &mut Vec<String>) {
+    match port {
+        Some(p) if p.as_u64().is_some_and(|n| (1..=65535).contains(&n)) => {}
+        Some(p) => errs.push(format!("{path}: Invalid value: {p}: must be between 1 and 65535, inclusive")),
+        None => errs.push(format!("{path}: Required value")),
+    }
+}
+
+/// Endpoints addresses and ports, as upstream checks them (except the
+/// loopback and link-local rules, which local clusters may rely on). Node
+/// agents turn them into iptables rules.
+fn endpoints(obj: &Value, errs: &mut Vec<String>) {
+    for (i, subset) in obj.get("subsets").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        for field in ["addresses", "notReadyAddresses"] {
+            for (j, a) in subset.get(field).and_then(Value::as_array).into_iter().flatten().enumerate() {
+                let ip = a.get("ip").and_then(Value::as_str).unwrap_or_default();
+                if ip.parse::<std::net::IpAddr>().is_err() {
+                    errs.push(format!("subsets[{i}].{field}[{j}].ip: Invalid value: {}: must be a valid IP address", json!(ip)));
+                }
+            }
+        }
+        for (j, p) in subset.get("ports").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            endpoint_port(&format!("subsets[{i}].ports[{j}].port"), p.get("port"), errs);
+        }
+    }
+}
+
+fn endpoint_slice(obj: &Value, errs: &mut Vec<String>) {
+    let family = obj.get("addressType").and_then(Value::as_str).unwrap_or_default();
+    for (i, e) in obj.get("endpoints").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        for (j, a) in e.get("addresses").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            let addr = a.as_str().unwrap_or_default();
+            let ok = match family {
+                "IPv4" => addr.parse::<std::net::Ipv4Addr>().is_ok(),
+                "IPv6" => addr.parse::<std::net::Ipv6Addr>().is_ok(),
+                _ => true,
+            };
+            if !ok {
+                errs.push(format!("endpoints[{i}].addresses[{j}]: Invalid value: {}: must be a valid {family} address", json!(addr)));
+            }
+        }
+    }
+    for (j, p) in obj.get("ports").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        if let Some(port) = p.get("port").filter(|v| !v.is_null()) {
+            endpoint_port(&format!("ports[{j}].port"), Some(port), errs);
+        }
+    }
+}
+
 fn service(obj: &Value, errs: &mut Vec<String>) {
     let spec = obj.get("spec");
     let svc_type = spec.and_then(|s| s.get("type")).and_then(Value::as_str).unwrap_or("ClusterIP");
@@ -542,6 +593,21 @@ pub fn default_requests_to_limits(resources: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn endpoint_addresses_and_ports_must_be_valid() {
+        let ok = json!({"metadata": {"name": "e"}, "subsets": [{"addresses": [{"ip": "10.42.0.5"}, {"ip": "fd00::5"}], "notReadyAddresses": [{"ip": "10.42.0.6"}], "ports": [{"port": 8080}]}]});
+        assert!(validate("", "Endpoints", &ok, None).is_empty());
+        let bad = json!({"metadata": {"name": "e"}, "subsets": [{"addresses": [{"ip": "10.42.0.6:1\n-A X -j ACCEPT"}], "notReadyAddresses": [{"ip": "host"}], "ports": [{"port": 0}, {"port": 70000}]}]});
+        let errs = validate("", "Endpoints", &bad, None);
+        assert_eq!(errs.len(), 4, "{errs:?}");
+        assert!(errs[0].starts_with("subsets[0].addresses[0].ip: Invalid value"), "{errs:?}");
+        let slice = |family: &str, addr: &str| json!({"metadata": {"name": "s"}, "addressType": family, "endpoints": [{"addresses": [addr]}], "ports": [{"port": 80}, {"port": null}]});
+        assert!(validate("discovery.k8s.io", "EndpointSlice", &slice("IPv4", "10.42.0.5"), None).is_empty());
+        assert!(validate("discovery.k8s.io", "EndpointSlice", &slice("FQDN", "db.example"), None).is_empty());
+        assert_eq!(validate("discovery.k8s.io", "EndpointSlice", &slice("IPv4", "fd00::1"), None).len(), 1);
+        assert_eq!(validate("discovery.k8s.io", "EndpointSlice", &slice("IPv6", "10.0.0.1\n"), None).len(), 1);
+    }
+
     use super::*;
 
     #[test]
