@@ -144,6 +144,7 @@ fn load_or_create(path: &Path, bytes: usize) -> Result<String> {
     if let Ok(existing) = std::fs::read_to_string(path) {
         let existing = existing.trim().to_string();
         if !existing.is_empty() {
+            super::server::restrict_private(path);
             return Ok(existing);
         }
     }
@@ -151,12 +152,7 @@ fn load_or_create(path: &Path, bytes: usize) -> Result<String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, &fresh).with_context(|| format!("failed to write {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
+    super::server::write_private(path, &fresh)?;
     Ok(fresh)
 }
 

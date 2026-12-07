@@ -492,9 +492,8 @@ pub async fn serve(mut config: ApiServerConfig) -> Result<()> {
     let token = state.join_token();
     if let Some(dir) = &config.data_dir {
         // The whole token (with the CA hash); reading it back yields the secret.
-        let path = dir.join("join-token");
-        std::fs::write(&path, &token).with_context(|| format!("failed to write {}", path.display()))?;
-        write_private(&dir.join("agent-token"), &state.agent_token())?;
+        write_private(&dir.join("join-token"), &token)?;
+        write_private(&dir.join("agent-token"), state.agent_token())?;
     }
     let node_ip = config.node_ip.map(|ip| ip.to_string()).unwrap_or_else(super::agent::local_ip);
     if let Some(path) = &config.kubeconfig_out {
@@ -961,16 +960,34 @@ pub(crate) fn write_admin_kubeconfig(path: &Path, tls: &tls::ServerTls, addr: So
     std::fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))
 }
 
-/// Write `data` to `path`, readable by its owner only.
-fn write_private(path: &Path, data: &str) -> Result<()> {
+/// Write `data` to `path` atomically, readable by its owner only: the file
+/// is created 0600, so it is never readable by others, not even briefly.
+pub(crate) fn write_private(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
+    use std::io::Write as _;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data).with_context(|| format!("failed to write {}", tmp.display()))?;
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp).with_context(|| format!("failed to write {}", tmp.display()))?;
+    file.write_all(data.as_ref()).and_then(|()| file.sync_all()).with_context(|| format!("failed to write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Make an existing secret file readable by its owner only (earlier
+/// versions wrote some with the default umask, often world-readable).
+pub(crate) fn restrict_private(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        if std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))
 }
 
 pub fn write_kubeconfig(path: &Path, server: &str) -> Result<()> {

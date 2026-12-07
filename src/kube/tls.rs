@@ -76,7 +76,10 @@ impl ServerTls {
         }
         let path = data_dir.map(|d| d.join("tls.json"));
         let existing: Option<Stored> = match path.as_ref().filter(|p| p.exists()) {
-            Some(p) => Some(serde_json::from_slice(&std::fs::read(p)?).with_context(|| format!("failed to read {}", p.display()))?),
+            Some(p) => {
+                super::server::restrict_private(p);
+                Some(serde_json::from_slice(&std::fs::read(p)?).with_context(|| format!("failed to read {}", p.display()))?)
+            }
             None => None,
         };
         // Certificates from before the authority key identifier was added are
@@ -90,7 +93,7 @@ impl ServerTls {
             None => {
                 let fresh = generate()?;
                 if let Some(p) = &path {
-                    std::fs::write(p, serde_json::to_vec(&fresh)?).with_context(|| format!("failed to write {}", p.display()))?;
+                    super::server::write_private(p, serde_json::to_vec(&fresh)?)?;
                 }
                 fresh
             }
@@ -254,13 +257,9 @@ impl ClientCa {
         }
         let key_pem = self.key.serialize_pem();
         if std::fs::read_to_string(&key).ok().as_deref() != Some(key_pem.as_str()) {
-            std::fs::write(&key, &key_pem).with_context(|| format!("failed to write {}", key.display()))?;
+            super::server::write_private(&key, &key_pem)?;
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600));
-        }
+        super::server::restrict_private(&key);
         Ok(())
     }
 }

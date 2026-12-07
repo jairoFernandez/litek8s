@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use base64::Engine;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
@@ -32,12 +32,17 @@ impl TokenSigner {
         let rng = SystemRandom::new();
         let path = data_dir.map(|d| d.join("sa.key"));
         let pkcs8 = match path.as_ref().and_then(|p| std::fs::read(p).ok()) {
-            Some(bytes) => bytes,
+            Some(bytes) => {
+                if let Some(p) = &path {
+                    super::server::restrict_private(p);
+                }
+                bytes
+            }
             None => {
                 let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                     .map_err(|_| anyhow::anyhow!("failed to generate the service account key"))?;
                 if let Some(p) = &path {
-                    std::fs::write(p, doc.as_ref()).with_context(|| format!("failed to write {}", p.display()))?;
+                    super::server::write_private(p, doc.as_ref())?;
                 }
                 doc.as_ref().to_vec()
             }
@@ -164,6 +169,23 @@ pub fn user_of(claims: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_signing_key_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("sa.key");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        TokenSigner::load_or_create(Some(dir.path())).unwrap();
+        assert_eq!(mode(&key), 0o600);
+        // A key an earlier version left world-readable is tightened.
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+        TokenSigner::load_or_create(Some(dir.path())).unwrap();
+        assert_eq!(mode(&key), 0o600);
+        crate::kube::server::write_private(&dir.path().join("join-token"), "secret").unwrap();
+        assert_eq!(mode(&dir.path().join("join-token")), 0o600);
+    }
 
     #[test]
     fn sign_and_verify() {

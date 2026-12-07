@@ -206,14 +206,10 @@ pub async fn fetch_bootstrap(data_dir: &Path, server: &str, token: &str) -> Resu
         .await
         .context("the server refused to bootstrap this one (wrong token?)")?;
     std::fs::create_dir_all(data_dir)?;
-    std::fs::write(data_file(data_dir, "tls.json"), &data.tls)?;
-    std::fs::write(data_file(data_dir, "sa.key"), base64::engine::general_purpose::STANDARD.decode(&data.sa_key)?)?;
-    std::fs::write(data_file(data_dir, "join-token"), &data.token)?;
-    #[cfg(unix)]
-    for name in ["tls.json", "sa.key", "join-token"] {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(data_file(data_dir, name), std::fs::Permissions::from_mode(0o600));
-    }
+    use crate::kube::server::write_private;
+    write_private(&data_file(data_dir, "tls.json"), &data.tls)?;
+    write_private(&data_file(data_dir, "sa.key"), base64::engine::general_purpose::STANDARD.decode(&data.sa_key)?)?;
+    write_private(&data_file(data_dir, "join-token"), &data.token)?;
     Ok(())
 }
 
