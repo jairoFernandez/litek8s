@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **The object store is readable by its owner only**: `objects.wal` holds
+  every object, Secrets included, and was written with the default umask
+  (usually 0644) in a 0755 data directory, so any local user of a server
+  could read the cluster's Secrets. The WAL is now created 0600, and the
+  server takes group and other permissions off its data directory when it
+  starts, as etcd does; existing WALs are rewritten 0600 on start.
+- **A subPath an init container writes is used as it is**: the agent made
+  every subPath of every container a directory when the pod's sandbox
+  started, before the init containers ran, so an init container could not
+  write `config.yaml` for the app to mount with `subPath: config.yaml` (it
+  was already a directory). A missing subPath is now made when its
+  container starts, as the kubelet does.
+- **Endpoints and EndpointSlices with invalid addresses are refused**:
+  Endpoints addresses must be IP addresses and ports 1–65535, and an
+  EndpointSlice's addresses must match its `addressType`, as upstream
+  checks them (except the loopback and link-local rules). Node agents
+  already skipped them since 0.2.27.
+- A subPath through a symlink in the middle of its path now says so
+  (`goes through a symlink`) instead of "Not a directory".
+
 ## 0.2.27
 
 - **A volume's subPath can no longer reach the node's files (crun)**: a
