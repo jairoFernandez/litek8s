@@ -1,0 +1,7 @@
+# What builds, signs and ships litek8s: changes here need the maintainer's review.
+/.github/            @jairoFernandez
+/build.rs            @jairoFernandez
+/Cargo.toml          @jairoFernandez
+/Cargo.lock          @jairoFernandez
+/install.sh          @jairoFernandez
+/dev/release/        @jairoFernandez
