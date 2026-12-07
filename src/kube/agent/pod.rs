@@ -40,7 +40,6 @@ pub(crate) enum PodMsg {
 }
 
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
-const SA_MOUNT: &str = crate::kube::defaults::SA_MOUNT_PATH;
 
 #[derive(Debug, Clone)]
 enum State {
@@ -1333,7 +1332,11 @@ impl<R: PodRuntime> Worker<R> {
                     MountSource::Bind(p)
                 }
             };
-            let read_only = read_only || (matches!(prepared, Prepared::Dir(_)) && target == SA_MOUNT);
+            // configMap, secret, downwardAPI and projected volumes are the
+            // agent's files on the node: always read-only, as in Kubernetes
+            // (CVE-2017-1002102), so a container cannot plant symlinks the
+            // agent's updates or another container's subPath would follow.
+            let read_only = read_only || matches!(prepared, Prepared::Dir(_));
             let propagation = Propagation::parse(s(m, "/mountPropagation"));
             mounts.push(MountSpec { source, target, read_only, propagation });
         }

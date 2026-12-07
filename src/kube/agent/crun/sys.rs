@@ -122,6 +122,12 @@ mod linux {
         check(rc, || format!("failed to bind {} to {}", source.display(), target.display()))
     }
 
+    /// Bind-mount what `fd` refers to onto `target`. The kernel follows the
+    /// /proc/self/fd link to the opened file itself: no path is resolved again.
+    pub(crate) fn bind_fd(fd: &OwnedFd, target: &Path) -> Result<()> {
+        bind(Path::new(&format!("/proc/self/fd/{}", fd.as_raw_fd())), target)
+    }
+
     fn is_mount_point(dir: &Path) -> bool {
         let wanted = dir.to_string_lossy();
         std::fs::read_to_string("/proc/self/mountinfo")
@@ -336,6 +342,9 @@ mod other {
         bail!("the crun runtime needs Linux")
     }
     pub(crate) fn unmount(_: &Path) {}
+    pub(crate) fn bind_fd(_: &std::os::fd::OwnedFd, _: &Path) -> Result<()> {
+        bail!("the crun runtime needs Linux")
+    }
     pub(crate) fn ensure_shared_dir(_: &Path) -> Result<()> {
         bail!("the crun runtime needs Linux")
     }

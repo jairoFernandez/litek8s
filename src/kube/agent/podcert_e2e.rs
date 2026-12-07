@@ -241,3 +241,39 @@ async fn pod_gets_its_certificate_and_trust_bundle() {
     let (pcrs, _) = api.store().list(certificates::GROUP, "podcertificaterequests", Some("default"));
     assert_eq!(pcrs.len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn api_data_volumes_are_mounted_read_only() {
+    let api = Arc::new(ApiState::open(None, "127.0.0.1:6443".into(), false).unwrap());
+    let root = tempfile::tempdir().unwrap();
+    let agent = Agent::new(
+        FakeRuntime::default(),
+        AgentConfig { node_name: "n1".into(), root_dir: root.path().to_path_buf(), node: json!({"metadata": {"name": "n1"}}), node_ip: "10.0.0.5".into(), devices: Default::default() },
+    );
+    let rt = agent.runtime().clone();
+    tokio::spawn(super::run_local(api.clone(), agent, 6443));
+    eventually("the node", || api.get_object("", "nodes", "", "n1")).await;
+    api.create_object("", "configmaps", Some("default"), json!({"metadata": {"name": "kube-root-ca.crt"}, "data": {"ca.crt": ""}})).unwrap();
+    api.create_object("", "configmaps", Some("default"), json!({"metadata": {"name": "app"}, "data": {"app.yaml": "a: 1"}})).unwrap();
+    api.create_object("", "pods", Some("default"), json!({
+        "metadata": {"name": "app"},
+        "spec": {
+            "nodeName": "n1",
+            "containers": [{"name": "app", "image": "app", "volumeMounts": [
+                {"name": "config", "mountPath": "/etc/app"},
+                {"name": "config", "mountPath": "/etc/app.yaml", "subPath": "app.yaml", "readOnly": false},
+                {"name": "scratch", "mountPath": "/scratch"},
+            ]}],
+            "volumes": [{"name": "config", "configMap": {"name": "app"}}, {"name": "scratch", "emptyDir": {}}],
+        },
+    }))
+    .unwrap();
+    let mounts = eventually("the container", || {
+        rt.containers.lock().unwrap().values().map(|c| c.mounts.clone()).find(|m| m.iter().any(|m| m.target == "/etc/app"))
+    })
+    .await;
+    let read_only = |target: &str| mounts.iter().find(|m| m.target == target).map(|m| m.read_only);
+    assert_eq!(read_only("/etc/app"), Some(true));
+    assert_eq!(read_only("/etc/app.yaml"), Some(true), "readOnly: false does not make it writable");
+    assert_eq!(read_only("/scratch"), Some(false));
+}

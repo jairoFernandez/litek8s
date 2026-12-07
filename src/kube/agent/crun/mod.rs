@@ -19,6 +19,7 @@
 //! namespace files, console sockets); network namespaces are in /run/netns.
 
 mod apparmor;
+mod beneath;
 pub(crate) mod image;
 pub(crate) mod logs;
 pub(crate) mod net;
@@ -290,6 +291,21 @@ impl CrunPods {
         self.inner.root.parent().unwrap_or(&self.inner.root).join("logs")
     }
 
+    /// Unmount and remove the subPath mounts under a container's `subpaths/`.
+    /// Fails if one is still there: removing the container's directory then
+    /// would delete the volume's files through it.
+    fn unmount_subpaths(dir: &Path) -> Result<()> {
+        let staging = dir.join("subpaths");
+        let Ok(entries) = std::fs::read_dir(&staging) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            sys::unmount(&path);
+            let removed = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir(&path) } else { std::fs::remove_file(&path) };
+            removed.with_context(|| format!("failed to remove the subPath mount {}", path.display()))?;
+        }
+        std::fs::remove_dir(&staging).with_context(|| format!("failed to remove {}", staging.display()))
+    }
+
     fn volume_dir(&self, name: &str) -> PathBuf {
         self.inner.root.join("volumes").join(name)
     }
@@ -521,8 +537,12 @@ impl CrunPods {
         let _ = tokio::task::spawn_blocking(move || pods.inner.images.gc(&in_use)).await;
     }
 
-    /// The image config a container runs with.
-    fn resolve_mounts(&self, spec: &ContainerSpec) -> Result<Vec<spec::ResolvedMount>> {
+    /// The image config a container runs with. A volume's subPath is opened
+    /// without following symlinks and bind-mounted under the container's
+    /// `subpaths/` (removed with [`Self::unmount_subpaths`]); crun mounts that
+    /// copy, so a container swapping a directory for a symlink cannot make it
+    /// mount the node's files.
+    fn resolve_mounts(&self, spec: &ContainerSpec, dir: &Path) -> Result<Vec<spec::ResolvedMount>> {
         let mut out = Vec::new();
         for m in &spec.mounts {
             let (source, kind) = match &m.source {
@@ -533,15 +553,24 @@ impl CrunPods {
                     (path.clone(), spec::MountKind::Bind)
                 }
                 MountSource::Volume { name, subpath } => {
-                    let mut dir = self.volume_dir(name);
-                    if let Some(sub) = subpath.as_deref().filter(|s| !s.is_empty()) {
-                        if sub.split('/').any(|seg| seg == "..") {
-                            bail!("invalid subPath {sub}");
+                    let volume = self.volume_dir(name);
+                    std::fs::create_dir_all(&volume)?;
+                    match subpath.as_deref().filter(|s| !s.is_empty()) {
+                        None => (volume.to_string_lossy().to_string(), spec::MountKind::Bind),
+                        Some(sub) => {
+                            let opened = beneath::open(&volume, sub, true)?;
+                            let staging = dir.join("subpaths");
+                            std::fs::create_dir_all(&staging)?;
+                            let target = staging.join(out.len().to_string());
+                            if opened.is_dir {
+                                std::fs::create_dir(&target)?;
+                            } else {
+                                std::fs::File::create(&target)?;
+                            }
+                            sys::bind_fd(&opened.fd, &target).with_context(|| format!("failed to mount subPath {sub}"))?;
+                            (target.to_string_lossy().to_string(), spec::MountKind::Bind)
                         }
-                        dir = dir.join(sub);
                     }
-                    std::fs::create_dir_all(&dir)?;
-                    (dir.to_string_lossy().to_string(), spec::MountKind::Bind)
                 }
                 MountSource::Tmpfs => (String::new(), spec::MountKind::Tmpfs),
             };
@@ -599,7 +628,7 @@ impl CrunPods {
             pid,
             etc_files,
             shm: Some(sandbox_dir.join("shm").to_string_lossy().to_string()),
-            mounts: self.resolve_mounts(spec)?,
+            mounts: self.resolve_mounts(spec, dir)?,
             cgroups_path: cgroup.clone(),
         };
         let mut config = spec::config(&params)?;
@@ -878,21 +907,24 @@ impl PodRuntime for CrunPods {
     }
 
     async fn prepare_sandbox_dirs(&self, sandbox: &str, world_writable: Vec<String>, subdirs: Vec<String>) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let meta = self.sandbox_meta(sandbox).context("sandbox not found")?;
-        let host_path = |target: &str| -> Option<PathBuf> {
+        let host_path = |target: &str| -> Option<(PathBuf, String)> {
             meta.volumes.iter().find_map(|(t, host)| {
                 let rest = target.strip_prefix(t.as_str())?;
-                (rest.is_empty() || rest.starts_with('/')).then(|| PathBuf::from(host).join(rest.trim_start_matches('/')))
+                (rest.is_empty() || rest.starts_with('/')).then(|| (PathBuf::from(host), rest.trim_start_matches('/').to_string()))
             })
         };
         for target in world_writable.iter().chain(subdirs.iter()) {
             if target.split('/').any(|s| s == "..") {
                 continue;
             }
-            if let Some(path) = host_path(target) {
-                std::fs::create_dir_all(&path)?;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777))?;
+            if let Some((volume, rest)) = host_path(target) {
+                // Containers may have written into the volume: no symlink
+                // is followed on the way (see `beneath`).
+                let opened = beneath::open(&volume, &rest, true)?;
+                if opened.is_dir {
+                    beneath::chmod_world_writable(&opened)?;
+                }
             }
         }
         Ok(())
@@ -917,7 +949,9 @@ impl PodRuntime for CrunPods {
             Ok(m) => m,
             Err(e) => {
                 sys::unmount(&dir.join("rootfs"));
-                let _ = std::fs::remove_dir_all(&dir);
+                if Self::unmount_subpaths(&dir).is_ok() {
+                    let _ = std::fs::remove_dir_all(&dir);
+                }
                 return Err(e);
             }
         };
@@ -945,7 +979,9 @@ impl PodRuntime for CrunPods {
         let out = cmd.output().await.context("failed to start the container shim")?;
         if !out.status.success() {
             sys::unmount(&dir.join("rootfs"));
-            let _ = std::fs::remove_dir_all(&dir);
+            if Self::unmount_subpaths(&dir).is_ok() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
         }
         match std::fs::read_to_string(dir.join("shim.pid")).ok().and_then(|p| p.trim().parse().ok()) {
@@ -1018,6 +1054,7 @@ impl PodRuntime for CrunPods {
             let _ = self.crun(&["delete", "-f", id]).await;
         }
         sys::unmount(&dir.join("rootfs"));
+        Self::unmount_subpaths(&dir)?;
         let _ = std::fs::remove_dir(Self::cgroup_dir(&meta.cgroup));
         // Its logs outlive it, in the node's log archive (crate::obs::logs).
         if let Err(e) = crate::obs::logs::archive(&self.log_archive(), &meta.labels, &[dir.join("log.1"), dir.join("log")]) {
