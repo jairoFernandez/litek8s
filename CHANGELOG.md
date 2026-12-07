@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **A volume's subPath can no longer reach the node's files (crun)**: a
+  container could replace a directory of an emptyDir or persistent volume
+  with a symlink, and the next container mounting a subPath through it got
+  whatever the link pointed at on the node, `/` included; the `chmod 0777`
+  of fresh volumes and subPaths followed links too (CVE-2017-1002101 in
+  Kubernetes). The agent now opens a subPath one component at a time,
+  refuses symlinks and `..`, bind-mounts what it opened under the
+  container's `subpaths/` and gives crun that mount, so nothing is
+  resolved again between the check and the mount. A subPath naming a file
+  (not a directory) now works too.
+- **configMap, secret, downwardAPI and projected volumes are read-only**,
+  whatever `readOnly` says, as in Kubernetes since 1.9.4
+  (CVE-2017-1002102). Only the service account token's was: a container
+  could write into the directory the agent keeps on the node and plant
+  symlinks for the agent's next update or another container's subPath.
+- **Endpoints can no longer add rules to the node's iptables**: the
+  service proxy wrote each endpoint address into `iptables-restore` input
+  as it came, so an address with a newline in it, from anyone allowed to
+  write Endpoints, added rules of its own on every node. Addresses and the
+  ClusterIP are now parsed (IPv4 for the NAT rules), ports must be
+  1–65535, and anything else is skipped.
+- **The server's keys are readable by their owner only**: `sa.key` (signs
+  service account tokens), `tls.json` (the serving certificate and the
+  client CA seed) and `join-token` were written with the default umask,
+  usually 0644, so any local user of a server could make themselves
+  cluster-admin. They, `client-ca.key` and the copies an HA server takes
+  when it joins are now created 0600 and replaced atomically, and existing
+  files are tightened when the server starts.
+
 - **The docs and the agent skill tell the same story about building
   images**: the skill said a `docker build` on the cluster's socket makes
   the image a pod's `image:` right away, and listed `docker push` as
