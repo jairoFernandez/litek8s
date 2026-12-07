@@ -304,6 +304,7 @@ impl Store {
             Some(dir) => {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("failed to create {}", dir.display()))?;
+                super::server::restrict_private_dir(dir);
                 let path = dir.join("objects.wal");
                 if path.exists() {
                     let file = File::open(&path)
@@ -770,8 +771,17 @@ fn write_compacted(path: &Path, objects: &BTreeMap<ObjectKey, Stored>, rv: u64) 
 }
 
 /// Write the objects as of `rv` to `tmp` and sync it. Returns its size.
+/// The WAL holds every object, Secrets included: it is created 0600.
 fn write_snapshot<'a>(tmp: &Path, objects: impl Iterator<Item = (&'a ObjectKey, u64, &'a [u8])>, rv: u64) -> std::io::Result<u64> {
-    let mut out = BufWriter::new(File::create(tmp)?);
+    let _ = std::fs::remove_file(tmp);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = BufWriter::new(options.open(tmp)?);
     let mut newest = None;
     for (key, obj_rv, json) in objects {
         let record_rv = if obj_rv > 0 { obj_rv } else { rv };
@@ -887,6 +897,24 @@ mod tests {
         let st = store.stats();
         assert!(st.history_bytes <= HISTORY_MAX_BYTES, "{} bytes kept", st.history_bytes);
         assert!(st.history_entries < 40 && st.history_entries >= 15);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_directory_and_wal_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("state");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A WAL an earlier version left world-readable.
+        std::fs::write(data.join("objects.wal"), "").unwrap();
+        std::fs::set_permissions(data.join("objects.wal"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = Store::open(Some(&data)).unwrap();
+        store.create(key("a"), cm("a")).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&data.join("objects.wal")), 0o600);
     }
 
     #[test]

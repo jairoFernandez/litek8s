@@ -226,6 +226,7 @@ impl ApiState {
     pub fn open_with(store: Arc<Store>, data_dir: Option<&Path>, server_address: String, log_requests: bool) -> Result<Self> {
         if let Some(dir) = data_dir {
             std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+            restrict_private_dir(dir);
         }
         let signer = super::sa_token::TokenSigner::load_or_create(data_dir)?;
         let tls = match tls::ServerTls::load_or_create(data_dir, signer.seed("client-ca")) {
@@ -976,6 +977,20 @@ pub(crate) fn write_private(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
     let mut file = options.open(&tmp).with_context(|| format!("failed to write {}", tmp.display()))?;
     file.write_all(data.as_ref()).and_then(|()| file.sync_all()).with_context(|| format!("failed to write {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Take group and other permissions off the server's data directory, as
+/// etcd does: it holds the object store (Secrets included), keys and logs.
+pub(crate) fn restrict_private_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(mode) = std::fs::metadata(dir).map(|m| m.permissions().mode())
+            && mode & 0o077 != 0
+        {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
 }
 
 /// Make an existing secret file readable by its owner only (earlier
