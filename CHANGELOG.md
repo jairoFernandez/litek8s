@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.27
 
 - **A volume's subPath can no longer reach the node's files (crun)**: a
   container could replace a directory of an emptyDir or persistent volume
