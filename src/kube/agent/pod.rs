@@ -776,20 +776,10 @@ impl<R: PodRuntime> Worker<R> {
         }
         // emptyDir volumes are world-writable in Kubernetes, and fresh
         // persistent volumes start out that way too (like local-path).
-        let mut subdirs = Vec::new();
-        for c in self.init.iter().chain(self.main.iter()) {
-            for m in c.spec.get("volumeMounts").and_then(Value::as_array).into_iter().flatten() {
-                let sub = m.get("subPath").and_then(Value::as_str).unwrap_or_default();
-                if sub.is_empty() || sub.contains("..") {
-                    continue;
-                }
-                if let Some(Prepared::Named { .. }) = self.volumes.as_ref().and_then(|v| v.get(s(m, "/name"))) {
-                    subdirs.push(format!("/.litek8s/volumes/{}/{}", s(m, "/name"), sub.trim_matches('/')));
-                }
-            }
-        }
-        if !fresh.is_empty() || !subdirs.is_empty() {
-            let _ = self.agent.runtime().prepare_sandbox_dirs(&sandbox.id, fresh, subdirs).await;
+        // Their subPaths are made when each container starts, after the
+        // init containers that may have written them (container_spec).
+        if !fresh.is_empty() {
+            let _ = self.agent.runtime().prepare_sandbox_dirs(&sandbox.id, fresh, Vec::new()).await;
         }
         Ok(sandbox)
     }
@@ -1319,8 +1309,10 @@ impl<R: PodRuntime> Worker<R> {
                     MountSource::Bind(path.to_string_lossy().to_string())
                 }
                 Prepared::Named { volume, .. } => {
-                    // Expanded subpaths are only known now: create them.
-                    if from_expr.is_some() && !sub.is_empty() {
+                    // A missing subPath is made now, when the container
+                    // starts (as the kubelet does): one an init container
+                    // wrote, a file included, is used as it is.
+                    if !sub.is_empty() && !sub.split('/').any(|p| p == "..") {
                         if let Some(sb) = self.sandbox.as_ref() {
                             let _ = self.agent.runtime().prepare_sandbox_dirs(&sb.id, Vec::new(), vec![format!("/.litek8s/volumes/{vname}/{sub}")]).await;
                         }

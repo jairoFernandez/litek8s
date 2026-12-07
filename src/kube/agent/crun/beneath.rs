@@ -45,6 +45,14 @@ fn open_dir_at(dir: &OwnedFd, name: &CString) -> std::io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+fn is_symlink_at(dir: &OwnedFd, name: &CString) -> bool {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: valid descriptor, name and output buffer.
+    let rc = unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    // SAFETY: fstatat filled it in when it returned 0.
+    rc == 0 && (unsafe { st.assume_init() }.st_mode & libc::S_IFMT) == libc::S_IFLNK
+}
+
 /// Open `rel` under `base` (a directory the agent owns). With `create`,
 /// missing directories are created on the way, the last one included.
 /// The result is never a symlink, and nothing on the way was one.
@@ -75,6 +83,9 @@ pub(crate) fn open(base: &Path, rel: &str, create: bool) -> Result<Opened> {
                 dir = open_dir_at(&dir, name).map_err(|e| if e.raw_os_error() == Some(libc::ELOOP) { symlink() } else { anyhow::Error::from(e) })?;
             }
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(symlink()),
+            // Linux checks O_DIRECTORY before O_NOFOLLOW: a symlink fails
+            // with ENOTDIR there.
+            Err(_) if is_symlink_at(&dir, name) => return Err(symlink()),
             Err(e) if e.raw_os_error() == Some(libc::ENOTDIR) && last => {
                 // A file (or a symlink, which O_NOFOLLOW opens as itself).
                 // SAFETY: valid descriptor and name.
@@ -90,8 +101,6 @@ pub(crate) fn open(base: &Path, rel: &str, create: bool) -> Result<Opened> {
                 }
                 return Ok(Opened { fd: file.into(), is_dir: false });
             }
-            // A symlink in the middle of the path fails with ENOTDIR on
-            // some systems (O_DIRECTORY checked before O_NOFOLLOW).
             Err(e) => return Err(e).with_context(|| format!("failed to open subPath {rel}")),
         }
     }
@@ -136,7 +145,8 @@ mod tests {
         std::fs::write(outside.path().join("f"), "x").unwrap();
         for rel in ["a/link", "a/link/sub", "a/flink"] {
             for create in [false, true] {
-                assert!(open(tmp.path(), rel, create).is_err(), "{rel} create={create}");
+                let err = open(tmp.path(), rel, create).err().map(|e| e.to_string()).unwrap_or_default();
+                assert!(err.contains("symlink"), "{rel} create={create}: {err}");
             }
         }
         assert!(!outside.path().join("sub").exists(), "nothing created through the symlink");
