@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.28
 
 - **The object store is readable by its owner only**: `objects.wal` holds
   every object, Secrets included, and was written with the default umask
