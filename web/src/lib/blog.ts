@@ -43,6 +43,10 @@ export const series = {
     en: { title: 'Making litek8s fast', description: 'Measuring the API server, finding where its time goes and taking it back, one profile at a time.' },
     es: { title: 'Haciendo litek8s veloz', description: 'Medir el API server, encontrar en qué se le va el tiempo y recuperarlo, un perfil a la vez.' },
   },
+  'post-quantum': {
+    en: { title: 'Post-quantum litek8s', description: 'Keeping recorded cluster traffic secret after quantum computers arrive: the API server first, then the overlay between nodes.' },
+    es: { title: 'litek8s post-cuántico', description: 'Que el tráfico grabado de un clúster siga siendo secreto cuando lleguen los ordenadores cuánticos: primero el API server, luego el overlay entre nodos.' },
+  },
 } as const satisfies Record<string, Record<Lang, { title: string; description: string }>>;
 
 export type SeriesId = keyof typeof series;
