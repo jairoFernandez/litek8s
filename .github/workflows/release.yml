@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # In an Alpine container on the native runner: a static musl binary
-      # without cross toolchains (ring and zstd build C code).
+      # without cross toolchains (aws-lc and zstd build C code).
       - name: Build (static, musl)
         run: |
           docker run --rm -v "$PWD:/work" -w /work \

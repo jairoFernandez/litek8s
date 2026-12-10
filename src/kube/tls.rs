@@ -57,7 +57,8 @@ pub struct ServerTls {
     config: Arc<rustls::ServerConfig>,
     /// Signs client certificates (the admin kubeconfig's).
     client_ca: ClientCa,
-    /// The same, with X25519 as the only key exchange group (see `accept`).
+    /// The same, with X25519MLKEM768 and X25519 as the only key exchange
+    /// groups (see `accept`).
     x25519: Arc<rustls::ServerConfig>,
     /// For Raft connections between servers (ALPN [`RAFT_ALPN`]).
     raft: Arc<rustls::ServerConfig>,
@@ -121,9 +122,9 @@ impl ServerTls {
             config.alpn_protocols = vec![b"http/1.1".to_vec()];
             Ok(Arc::new(config))
         };
-        let mut x25519 = rustls::crypto::ring::default_provider();
-        x25519.kx_groups = vec![rustls::crypto::ring::kx_group::X25519];
-        let config = build(rustls::crypto::ring::default_provider())?;
+        let mut x25519 = rustls::crypto::aws_lc_rs::default_provider();
+        x25519.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768, rustls::crypto::aws_lc_rs::kx_group::X25519];
+        let config = build(rustls::crypto::aws_lc_rs::default_provider())?;
         let mut raft = (*config).clone();
         raft.alpn_protocols = vec![RAFT_ALPN.to_vec()];
         Ok(Self {
@@ -139,7 +140,9 @@ impl ServerTls {
     /// client lists first; busybox's client lists P-256 first, and its
     /// x86_64 P-256 code sends invalid key shares (rustls: InvalidKeyShare,
     /// the client sees alert 47). So a client that offers X25519 gets X25519,
-    /// as many servers prefer anyway; others get the default groups.
+    /// as many servers prefer anyway, or the post-quantum hybrid
+    /// X25519MLKEM768 when it lists that first (Go 1.24+, so kubectl,
+    /// client-go); others get the default groups, the hybrid among them.
     pub async fn accept<IO>(&self, io: IO) -> std::io::Result<tokio_rustls::server::TlsStream<IO>>
     where
         IO: AsyncRead + AsyncWrite + Unpin,
@@ -524,7 +527,7 @@ mod tests {
         // Accepted by the verifier the server uses.
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from(b.cert_der.clone())).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build().unwrap();
         verifier.verify_client_cert(&der, &[], rustls::pki_types::UnixTime::now()).unwrap();
         let other = ClientCa::derive([9; 32]).unwrap().issue("eve", Some("system:masters")).unwrap().0;
@@ -578,5 +581,37 @@ mod tests {
         wrapped.flush().await.unwrap();
         let expected = [record(22, &hello), record(22, &cert), record(22, &done), ccs, encrypted].concat();
         assert_eq!(wrapped.inner, expected);
+    }
+
+    /// The key exchange group a client offering `groups` (in that order)
+    /// ends up with against [`ServerTls::accept`].
+    async fn negotiated_group(groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>) -> rustls::NamedGroup {
+        use rustls::pki_types::pem::PemObject;
+        let server = ServerTls::load_or_create(None, [7; 32]).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(server.ca_pem().as_bytes()).unwrap()).unwrap();
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = groups;
+        let client = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let name = rustls::pki_types::ServerName::try_from("kubernetes.default.svc").unwrap();
+        let connect = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, a);
+        let (client, server) = tokio::join!(connect, server.accept(b));
+        server.unwrap();
+        client.unwrap().get_ref().1.negotiated_key_exchange_group().unwrap().name()
+    }
+
+    #[tokio::test]
+    async fn clients_that_list_the_post_quantum_hybrid_first_get_it() {
+        use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519, X25519MLKEM768};
+        // Go 1.24+ (kubectl, client-go) and rustls's defaults.
+        assert_eq!(negotiated_group(vec![X25519MLKEM768, X25519, SECP256R1]).await, rustls::NamedGroup::X25519MLKEM768);
+        // busybox lists P-256 first but must get X25519 (see `accept`).
+        assert_eq!(negotiated_group(vec![SECP256R1, X25519]).await, rustls::NamedGroup::X25519);
+        assert_eq!(negotiated_group(vec![SECP256R1]).await, rustls::NamedGroup::secp256r1);
     }
 }

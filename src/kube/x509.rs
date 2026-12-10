@@ -4,7 +4,7 @@
 //! public key and self-signature. A small DER reader, no ASN.1 crate.
 
 use base64::Engine;
-use ring::signature;
+use aws_lc_rs::signature;
 
 /// One PEM block: its label, whether it had headers (`Key: value` lines),
 /// and the decoded bytes.

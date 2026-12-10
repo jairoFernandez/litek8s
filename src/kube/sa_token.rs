@@ -6,8 +6,8 @@ use std::path::Path;
 
 use anyhow::Result;
 use base64::Engine;
-use ring::rand::SystemRandom;
-use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Value, json};
 
 pub const ISSUER: &str = "https://kubernetes.default.svc.cluster.local";
@@ -47,7 +47,7 @@ impl TokenSigner {
                 doc.as_ref().to_vec()
             }
         };
-        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8, &rng)
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8)
             .map_err(|_| anyhow::anyhow!("invalid service account key"))?;
         use sha2::Digest;
         let kid = b64(&sha2::Sha256::digest(key.public_key().as_ref())[..16]);

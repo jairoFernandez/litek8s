@@ -131,7 +131,7 @@ pub fn endpoint_for(cfg: &serde_yaml::Value, context: &str, dir: &Path) -> Resul
 fn tls_config(ca: Option<Vec<u8>>, client: Option<(Vec<u8>, Vec<u8>)>, insecure: bool) -> Result<Arc<rustls::ClientConfig>> {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions()?;
     let builder = if insecure {
         builder.dangerous().with_custom_certificate_verifier(Arc::new(crate::registries::NoVerify(provider)))

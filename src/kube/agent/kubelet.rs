@@ -43,7 +43,7 @@ fn node_cpu() -> &'static Mutex<NodeCpu> {
 fn acceptor(names: Vec<String>) -> anyhow::Result<TlsAcceptor> {
     let key = KeyPair::generate()?;
     let cert = CertificateParams::new(names)?.self_signed(&key)?;
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(
