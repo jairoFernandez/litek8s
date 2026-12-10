@@ -3279,6 +3279,11 @@ impl ApiState {
         self.signer.jwks()
     }
 
+    /// 32 secret bytes for `purpose`, the same on every HA server.
+    pub(crate) fn derived_secret(&self, purpose: &str) -> [u8; 32] {
+        self.signer.seed(purpose)
+    }
+
     /// Custom resources lose fields their schema does not declare (also
     /// those mutating webhooks added) before they are stored.
     fn prune_custom(&self, rt: &ResourceType, obj: &mut Value) {
