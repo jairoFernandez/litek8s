@@ -28,15 +28,21 @@ impl Server {
     }
 
     fn start_with(name: &str, dir: &Path, port: u16, raft_port: u16, init: bool, join: Option<(&str, &str)>) -> Self {
-        // A killed server's sockets close as its runtime winds down.
+        // A killed server's sockets close as its runtimes wind down in the
+        // background: its Raft listener goes only once the main runtime's
+        // workers have dropped the task that owns the Raft runtime, and that
+        // runtime's workers then drop the listener. Instant on a laptop, even
+        // loaded, but over 5 s now and then on CI runners.
+        // A real server is a process: its exit frees the ports at once.
         let bind = |p: u16| {
-            for _ in 0..100 {
-                if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", p)) {
-                    return l;
+            let deadline = Instant::now() + ELECTION;
+            loop {
+                match std::net::TcpListener::bind(("127.0.0.1", p)) {
+                    Ok(l) => return l,
+                    Err(e) if Instant::now() > deadline => panic!("cannot bind 127.0.0.1:{p}: {e}"),
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
-                std::thread::sleep(Duration::from_millis(50));
             }
-            panic!("cannot bind 127.0.0.1:{p}")
         };
         let listener = bind(port);
         let raft_listener = bind(raft_port);
