@@ -661,7 +661,7 @@ mod tests {
         // v1beta1's pkixPublicKey + proofOfPossession (the pod UID, signed).
         let ed = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let pkcs8 = ed.serialize_der();
-        let signer = ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&pkcs8).unwrap();
+        let signer = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&pkcs8).unwrap();
         let mut beta = ok.clone();
         let spec = beta["spec"].as_object_mut().unwrap();
         spec.remove("stubPKCS10Request");
