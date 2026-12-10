@@ -10,7 +10,9 @@ measure **speed** on the local machine, no VM and no Docker:
 
 ## api_load
 
-Scenarios: `create`, `get`, `patch` (merge patch), `list_selector` (labelSelector, 100 of
+Scenarios: `create`, `get`, `get_tls` (`get` over TLS, verified against the cluster CA:
+the record layer), `tls_handshake` (8 clients each opening a connection and completing a full
+handshake, no resumption: X25519MLKEM768, as kubectl and agents negotiate it), `patch` (merge patch), `list_selector` (labelSelector, 100 of
 1000), `list_all` (1000 ConfigMaps), `list_table` (what `kubectl get` asks for),
 `watch_latency` (create → watch event), `schedule` (Deployment of 100 replicas → every
 Pod created and bound to one of 5 Nodes), `rollout_under_load` (while 32 clients create

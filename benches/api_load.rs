@@ -41,12 +41,45 @@ fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-async fn connect(addr: &str) -> Result<Client> {
+/// A client connection, over TLS when `tls` is given (as kubectl and
+/// client-go connect: verified against the cluster CA).
+async fn connect(addr: &str, tls: Option<&Tls>) -> Result<Client> {
     let stream = TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
-    let (tx, conn) = http1::handshake(TokioIo::new(stream)).await?;
+    let (tx, conn) = match tls {
+        None => http1::handshake(TokioIo::new(stream)).await?,
+        Some(tls) => {
+            let stream = tls.connect(stream).await?;
+            let (tx, conn) = http1::handshake(TokioIo::new(stream)).await?;
+            tokio::spawn(conn);
+            return Ok(tx);
+        }
+    };
     tokio::spawn(conn);
     Ok(tx)
+}
+
+/// TLS to the API server with rustls's default groups (X25519MLKEM768 first,
+/// like Go 1.24+ and litek8s's own clients).
+#[derive(Clone)]
+struct Tls(tokio_rustls::TlsConnector);
+
+impl Tls {
+    fn new(ca_pem: &str) -> Result<Self> {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(ca_pem.as_bytes()).context("cluster CA")?)?;
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Self(tokio_rustls::TlsConnector::from(Arc::new(config))))
+    }
+
+    async fn connect(&self, stream: TcpStream) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let name = rustls::pki_types::ServerName::try_from("kubernetes.default.svc")?;
+        Ok(self.0.connect(name, stream).await?)
+    }
 }
 
 fn request(method: &Method, path: &str, content_type: &str, accept: &str, body: Bytes) -> Request<Full<Bytes>> {
@@ -161,15 +194,16 @@ fn median(runs: Vec<Outcome>) -> Outcome {
 }
 
 /// `conc` clients send `op`s back to back for `secs` seconds.
-async fn throughput(addr: &str, conc: usize, secs: f64, op: OpFn) -> Result<Outcome> {
+async fn throughput(addr: &str, conc: usize, secs: f64, op: OpFn, tls: Option<Tls>) -> Result<Outcome> {
     let deadline = Instant::now() + Duration::from_secs_f64(secs);
     let start = Instant::now();
     let mut tasks = Vec::new();
     for w in 0..conc {
         let addr = addr.to_string();
         let op = op.clone();
+        let tls = tls.clone();
         tasks.push(tokio::spawn(async move {
-            let mut tx = connect(&addr).await?;
+            let mut tx = connect(&addr, tls.as_ref()).await?;
             let mut lat = Vec::with_capacity(4096);
             let mut errors = 0u64;
             let mut i = 0u64;
@@ -182,7 +216,7 @@ async fn throughput(addr: &str, conc: usize, secs: f64, op: OpFn) -> Result<Outc
                     Ok(_) => errors += 1,
                     Err(_) => {
                         errors += 1;
-                        tx = connect(&addr).await?;
+                        tx = connect(&addr, tls.as_ref()).await?;
                     }
                 }
             }
@@ -199,10 +233,44 @@ async fn throughput(addr: &str, conc: usize, secs: f64, op: OpFn) -> Result<Outc
     Ok(summarize(all, start.elapsed(), errors))
 }
 
+/// `conc` clients open a connection and complete a full TLS handshake (no
+/// session resumption), then close it, for `secs` seconds: what each
+/// kubectl command and each agent (re)connection costs the server.
+async fn handshakes(addr: &str, conc: usize, secs: f64, tls: &Tls) -> Result<Outcome> {
+    let deadline = Instant::now() + Duration::from_secs_f64(secs);
+    let start = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..conc {
+        let (addr, tls) = (addr.to_string(), tls.clone());
+        tasks.push(tokio::spawn(async move {
+            let (mut lat, mut errors) = (Vec::with_capacity(4096), 0u64);
+            while Instant::now() < deadline {
+                let t = Instant::now();
+                let stream = TcpStream::connect(&addr).await?;
+                // Reset on close: no TIME_WAIT, which would run out of
+                // ephemeral ports at thousands of connections a second.
+                socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO))?;
+                match tls.connect(stream).await {
+                    Ok(_) => lat.push(t.elapsed().as_micros() as u64),
+                    Err(_) => errors += 1,
+                }
+            }
+            anyhow::Ok((lat, errors))
+        }));
+    }
+    let (mut all, mut errors) = (Vec::new(), 0);
+    for t in tasks {
+        let (lat, e) = t.await??;
+        all.extend(lat);
+        errors += e;
+    }
+    Ok(summarize(all, start.elapsed(), errors))
+}
+
 /// Create → watch event latency: one watcher, `n` sequential creates.
 async fn watch_latency(addr: &str, n: usize) -> Result<Outcome> {
     let ns = "bench-watch";
-    let mut watcher = connect(addr).await?;
+    let mut watcher = connect(addr, None).await?;
     watcher.ready().await?;
     let resp = watcher
         .send_request(request(&Method::GET, &format!("/api/v1/namespaces/{ns}/configmaps?watch=true"), JSON, JSON, Bytes::new()))
@@ -227,7 +295,7 @@ async fn watch_latency(addr: &str, n: usize) -> Result<Outcome> {
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let mut tx = connect(addr).await?;
+    let mut tx = connect(addr, None).await?;
     let mut sent = HashMap::new();
     let start = Instant::now();
     for i in 0..n {
@@ -252,7 +320,7 @@ async fn watch_latency(addr: &str, n: usize) -> Result<Outcome> {
 /// Deployment with `replicas` → every Pod created and bound to a Node:
 /// the Deployment, ReplicaSet and scheduler controllers end to end.
 async fn schedule(addr: &str, replicas: usize) -> Result<Outcome> {
-    let mut tx = connect(addr).await?;
+    let mut tx = connect(addr, None).await?;
     for n in 0..5 {
         let name = format!("bench-node-{n}");
         let node = json!({"apiVersion": "v1", "kind": "Node", "metadata": {"name": name}});
@@ -316,9 +384,10 @@ async fn rollout_under_load(addr: &str, conc: usize, secs: f64, run: usize) -> R
             body: Bytes::from(configmap(&format!("c-{}", NEXT.fetch_add(1, Ordering::Relaxed)), (w + i as usize) % 10).to_string()),
             expect: 201,
         }),
+        None,
     ).await });
     tokio::time::sleep(Duration::from_secs_f64(secs / 3.0)).await;
-    let mut tx = connect(addr).await?;
+    let mut tx = connect(addr, None).await?;
     let name = format!("rollout-{run}");
     let deploy = json!({"apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": {"name": name},
@@ -381,7 +450,7 @@ async fn main() -> Result<()> {
     tokio::spawn(litek8s::kube::controllers::run(state.clone()));
     tokio::spawn(serve_listener(state, listener));
 
-    let mut tx = connect(&addr).await?;
+    let mut tx = connect(&addr, None).await?;
     for ns in ["bench", "bench-create", "bench-watch", "bench-sched"] {
         must(&mut tx, Method::POST, "/api/v1/namespaces", "application/json", json!({"metadata": {"name": ns}})).await?;
     }
@@ -396,15 +465,19 @@ async fn main() -> Result<()> {
     let mut report = Report { results: Vec::new() };
     let n = objects as u64;
 
-    let scenarios: Vec<(&str, usize, OpFn)> = vec![
-        ("get", conc, Arc::new(move |w, i| Op {
-            method: Method::GET,
-            path: format!("/api/v1/namespaces/bench/configmaps/cm-{}", (w as u64 * 7919 + i * 31) % n),
-            content_type: JSON,
-            accept: JSON,
-            body: Bytes::new(),
-            expect: 200,
-        })),
+    let get: OpFn = Arc::new(move |w, i| Op {
+        method: Method::GET,
+        path: format!("/api/v1/namespaces/bench/configmaps/cm-{}", (w as u64 * 7919 + i * 31) % n),
+        content_type: JSON,
+        accept: JSON,
+        body: Bytes::new(),
+        expect: 200,
+    });
+    // (name, clients, op, over TLS)
+    let scenarios: Vec<(&str, usize, OpFn, bool)> = vec![
+        ("get", conc, get.clone(), false),
+        // The same over TLS: what the record layer costs once connected.
+        ("get_tls", conc, get, true),
         ("patch", conc, Arc::new(move |w, i| Op {
             method: Method::PATCH,
             path: format!("/api/v1/namespaces/bench/configmaps/cm-{}", (w as u64 * 7919 + i * 31) % n),
@@ -412,7 +485,7 @@ async fn main() -> Result<()> {
             accept: JSON,
             body: Bytes::from(json!({"data": {"counter": i.to_string()}}).to_string()),
             expect: 200,
-        })),
+        }), false),
         ("list_selector", conc, Arc::new(|_, i| Op {
             method: Method::GET,
             path: format!("/api/v1/namespaces/bench/configmaps?labelSelector=group%3Dg{}", i % 10),
@@ -420,7 +493,7 @@ async fn main() -> Result<()> {
             accept: JSON,
             body: Bytes::new(),
             expect: 200,
-        })),
+        }), false),
         ("list_all", conc.min(8), Arc::new(|_, _| Op {
             method: Method::GET,
             path: "/api/v1/namespaces/bench/configmaps".into(),
@@ -428,7 +501,7 @@ async fn main() -> Result<()> {
             accept: JSON,
             body: Bytes::new(),
             expect: 200,
-        })),
+        }), false),
         ("list_table", conc.min(8), Arc::new(|_, _| Op {
             method: Method::GET,
             path: "/api/v1/namespaces/bench/configmaps".into(),
@@ -436,7 +509,7 @@ async fn main() -> Result<()> {
             accept: TABLE,
             body: Bytes::new(),
             expect: 200,
-        })),
+        }), false),
         // Last: it grows the store, which every later scenario would pay for.
         ("create", conc, Arc::new(|w, i| Op {
             method: Method::POST,
@@ -446,14 +519,29 @@ async fn main() -> Result<()> {
             // Unique across runs: a repeated name would be a 409.
             body: Bytes::from(configmap(&format!("c-{}", NEXT.fetch_add(1, Ordering::Relaxed)), (w + i as usize) % 10).to_string()),
             expect: 201,
-        })),
+        }), false),
     ];
 
     if wanted("schedule") {
         eprintln!("  schedule ({replicas} replicas)…");
         report.results.push(("schedule".into(), schedule(&addr, replicas).await?));
     }
-    for (name, c, op) in scenarios {
+    // The cluster CA, as pods find it.
+    let tls = if wanted("get_tls") || wanted("tls_handshake") {
+        let mut ca = Value::Null;
+        for _ in 0..100 {
+            let (code, body) = call(&mut tx, &Method::GET, "/api/v1/namespaces/bench/configmaps/kube-root-ca.crt", JSON, JSON, Bytes::new()).await?;
+            if code == 200 {
+                ca = serde_json::from_slice(&body)?;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Some(Tls::new(ca.pointer("/data/ca.crt").and_then(Value::as_str).context("no kube-root-ca.crt in namespace bench")?)?)
+    } else {
+        None
+    };
+    for (name, c, op, over_tls) in scenarios {
         if !wanted(name) {
             continue;
         }
@@ -461,9 +549,17 @@ async fn main() -> Result<()> {
         // One run on a laptop varies by ±30 %: keep the median of `runs`.
         let mut outs = Vec::new();
         for _ in 0..runs {
-            outs.push(throughput(&addr, c, secs, op.clone()).await?);
+            outs.push(throughput(&addr, c, secs, op.clone(), tls.clone().filter(|_| over_tls)).await?);
         }
         report.results.push((name.into(), median(outs)));
+    }
+    if let Some(tls) = tls.as_ref().filter(|_| wanted("tls_handshake")) {
+        eprintln!("  tls_handshake…");
+        let mut outs = Vec::new();
+        for _ in 0..runs {
+            outs.push(handshakes(&addr, conc.min(8), secs, tls).await?);
+        }
+        report.results.push(("tls_handshake".into(), median(outs)));
     }
     if wanted("rollout_under_load") {
         eprintln!("  rollout_under_load…");
