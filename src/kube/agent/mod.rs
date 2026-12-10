@@ -481,6 +481,7 @@ impl<R: PodRuntime> Agent<R> {
         let mut features: Vec<String> = crate::obs::AGENT_FEATURES.iter().map(|f| f.to_string()).collect();
         if self.overlay.is_some() {
             features.push(OVERLAY_STATUS_FEATURE.into());
+            features.push(WIREGUARD_PSK_FEATURE.into());
         }
         features.push(protocol::MACHINE_FEATURE.into());
         features.push(protocol::POD_EVENTS_FEATURE.into());
@@ -1131,6 +1132,9 @@ pub async fn node_agent_with(
 
 /// The `Hello` feature of agents that report their overlay peers.
 pub(crate) const OVERLAY_STATUS_FEATURE: &str = "overlay-status";
+/// The `Hello` feature of agents that set the preshared keys of
+/// [`overlay::NodePeer`]s.
+pub(crate) const WIREGUARD_PSK_FEATURE: &str = "wireguard-psk";
 
 /// Watch the overlay's peers and report changes to the server (each new
 /// connection gets the whole report again, and it is repeated now and then

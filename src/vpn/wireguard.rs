@@ -27,6 +27,10 @@ pub struct Peer {
     pub allowed_ips: Vec<(Ipv4Addr, u8)>,
     /// Seconds; 0 disables.
     pub keepalive: u16,
+    /// Mixed into the handshake on top of the Curve25519 keys, so recorded
+    /// traffic stays secret if those are broken later (a quantum computer).
+    /// `None` clears it: both ends must agree.
+    pub preshared_key: Option<[u8; 32]>,
 }
 
 /// A peer as the kernel reports it.
@@ -69,6 +73,7 @@ const WGDEVICE_A_LISTEN_PORT: u16 = 6;
 const WGDEVICE_A_PEERS: u16 = 8;
 const WGDEVICE_F_REPLACE_PEERS: u32 = 1;
 const WGPEER_A_PUBLIC_KEY: u16 = 1;
+const WGPEER_A_PRESHARED_KEY: u16 = 2;
 const WGPEER_A_FLAGS: u16 = 3;
 const WGPEER_A_ENDPOINT: u16 = 4;
 const WGPEER_A_PERSISTENT_KEEPALIVE_INTERVAL: u16 = 5;
@@ -184,6 +189,8 @@ fn peer_attrs(m: &mut MsgBuf, peer: &Peer, remove: bool) -> Result<()> {
         return Ok(());
     }
     m.attr(WGPEER_A_FLAGS, &WGPEER_F_REPLACE_ALLOWEDIPS.to_ne_bytes());
+    // Always given: all zeros is how the kernel is told there is none.
+    m.attr(WGPEER_A_PRESHARED_KEY, &peer.preshared_key.unwrap_or_default());
     if let Some(ep) = &peer.endpoint {
         m.attr(WGPEER_A_ENDPOINT, &sockaddr_in(ep));
     }
@@ -433,6 +440,7 @@ mod tests {
             endpoint: Some("192.168.1.2:51820".parse().unwrap()),
             allowed_ips: vec![(Ipv4Addr::new(10, 42, 1, 0), 24)],
             keepalive: 25,
+            preshared_key: Some([9; 32]),
         };
         let msg = set_device_message(30, "litek8s-wg", &key, 51820, std::slice::from_ref(&peer)).unwrap();
         assert_eq!(u32::from_ne_bytes(msg[..4].try_into().unwrap()) as usize, msg.len());
@@ -447,6 +455,7 @@ mod tests {
         assert_eq!(peers.len(), 1);
         let fields = attrs(peers[0].1);
         assert_eq!(fields[0], (WGPEER_A_PUBLIC_KEY, &decode_key(&peer.public_key).unwrap()[..]));
+        assert_eq!(fields.iter().find(|(k, _)| *k == WGPEER_A_PRESHARED_KEY).unwrap().1, [9; 32]);
         let endpoint = fields.iter().find(|(k, _)| *k == WGPEER_A_ENDPOINT).unwrap().1;
         assert_eq!(parse_sockaddr(endpoint), peer.endpoint);
         let ips = attrs(fields.iter().find(|(k, _)| *k == WGPEER_A_ALLOWEDIPS).unwrap().1);
@@ -457,8 +466,14 @@ mod tests {
 
     #[test]
     fn update_message_keeps_the_device_and_removes_peers() {
-        let changed = Peer { public_key: KeyPair::generate().public(), endpoint: None, allowed_ips: vec![], keepalive: 25 };
-        let gone = Peer { public_key: KeyPair::generate().public(), endpoint: None, allowed_ips: vec![(Ipv4Addr::new(10, 42, 2, 0), 24)], keepalive: 25 };
+        let changed = Peer { public_key: KeyPair::generate().public(), endpoint: None, allowed_ips: vec![], keepalive: 25, preshared_key: None };
+        let gone = Peer {
+            public_key: KeyPair::generate().public(),
+            endpoint: None,
+            allowed_ips: vec![(Ipv4Addr::new(10, 42, 2, 0), 24)],
+            keepalive: 25,
+            preshared_key: None,
+        };
         let msg = update_message(30, "litek8s-wg", &[PeerUpdate { peer: changed.clone(), remove: false }, PeerUpdate { peer: gone, remove: true }]).unwrap();
         let top = attrs(&msg[20..]);
         // No key, port or replace-peers flag: other peers stay as they are.
@@ -466,6 +481,7 @@ mod tests {
         let peers = attrs(top[1].1);
         let first = attrs(peers[0].1);
         assert!(first.iter().all(|(k, _)| *k != WGPEER_A_ENDPOINT), "no endpoint given: the kernel's is kept");
+        assert_eq!(first.iter().find(|(k, _)| *k == WGPEER_A_PRESHARED_KEY).unwrap().1, [0; 32], "no key: cleared");
         assert_eq!(first.iter().find(|(k, _)| *k == WGPEER_A_FLAGS).unwrap().1, WGPEER_F_REPLACE_ALLOWEDIPS.to_ne_bytes());
         let ips = attrs(first.iter().find(|(k, _)| *k == WGPEER_A_ALLOWEDIPS).unwrap().1);
         assert!(ips.is_empty());
