@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.2.29
 
+- **Post-quantum key exchange in TLS**: the TLS stack moves from ring to
+  aws-lc-rs and prefers the hybrid X25519MLKEM768, so clients that list it
+  first get it: Go 1.24+ (kubectl, client-go, Helm, Argo CD) and litek8s's
+  own agents, Raft peers and clients. Recorded traffic cannot be decrypted
+  later with a quantum computer. Keys written by earlier versions load
+  unchanged, so HA servers can be upgraded one at a time.
+- **A WireGuard preshared key per pair of nodes**: the overlay mixes a key
+  derived from the cluster's secret and both nodes' public keys into each
+  handshake, so overlay traffic recorded today stays secret if Curve25519
+  is broken later. A pair gets it only when both agents support it (the
+  `litek8s.dev/wireguard-psk` Node annotation), so nodes can be upgraded
+  one at a time.
 - **`--tls-san` on `apiserver` (and so `install server`, cluster files)**:
   more DNS names and IP addresses for the API server's serving
   certificate, as k3s's flag, for clients that reach the API under a name
