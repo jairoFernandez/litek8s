@@ -135,6 +135,8 @@ pub struct ApiServerConfig {
     pub authorization_mode: super::rbac::Mode,
     /// `--token-auth-file`, `--oidc-*`, the token webhook.
     pub token_auth: super::token_auth::TokenAuthConfig,
+    /// `--tls-san`: more names and addresses for the serving certificate.
+    pub tls_sans: Vec<String>,
 }
 
 /// Loads an image archive into the local node (`litek8s dev load`).
@@ -216,20 +218,20 @@ struct CachedCrd {
 
 impl ApiState {
     pub fn open(data_dir: Option<&Path>, server_address: String, log_requests: bool) -> Result<Self> {
-        let state = Self::open_with(Arc::new(Store::open(data_dir)?), data_dir, server_address, log_requests)?;
+        let state = Self::open_with(Arc::new(Store::open(data_dir)?), data_dir, server_address, log_requests, &[])?;
         state.bootstrap()?;
         Ok(state)
     }
 
     /// Open the state around `store` without writing the objects every
     /// cluster has (an HA server's leader does that, once Raft runs).
-    pub fn open_with(store: Arc<Store>, data_dir: Option<&Path>, server_address: String, log_requests: bool) -> Result<Self> {
+    pub fn open_with(store: Arc<Store>, data_dir: Option<&Path>, server_address: String, log_requests: bool, tls_sans: &[String]) -> Result<Self> {
         if let Some(dir) = data_dir {
             std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
             restrict_private_dir(dir);
         }
         let signer = super::sa_token::TokenSigner::load_or_create(data_dir)?;
-        let tls = match tls::ServerTls::load_or_create(data_dir, signer.seed("client-ca")) {
+        let tls = match tls::ServerTls::load_or_create(data_dir, signer.seed("client-ca"), tls_sans) {
             Ok(tls) => Some(tls),
             Err(error) => {
                 eprintln!("apiserver: TLS disabled: {error:#}");
@@ -468,9 +470,12 @@ pub async fn serve(mut config: ApiServerConfig) -> Result<()> {
         }
     }
     let mut state = if ha_mode {
-        ApiState::open_with(Arc::new(Store::open(None)?), config.data_dir.as_deref(), client_addr.to_string(), config.log_requests)?
+        ApiState::open_with(Arc::new(Store::open(None)?), config.data_dir.as_deref(), client_addr.to_string(), config.log_requests, &config.tls_sans)?
     } else {
-        ApiState::open(config.data_dir.as_deref(), client_addr.to_string(), config.log_requests)?
+        let store = Arc::new(Store::open(config.data_dir.as_deref())?);
+        let state = ApiState::open_with(store, config.data_dir.as_deref(), client_addr.to_string(), config.log_requests, &config.tls_sans)?;
+        state.bootstrap()?;
+        state
     };
     if config.token.is_some() && !(ha_mode && config.join_server.is_some()) {
         state.join_secret = join::server_secret(config.data_dir.as_deref(), config.token.as_deref())?;

@@ -51,6 +51,40 @@ struct Stored {
     ca_der: String,
     cert_der: String,
     key_der: String,
+    /// The CA's key, to issue the serving certificate again when
+    /// `--tls-san` changes. Files written before that flag lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ca_key_der: Option<String>,
+    /// The `--tls-san` names the serving certificate holds (normalized).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_names: Vec<String>,
+}
+
+/// One `--tls-san` value: an IP address or a DNS name (`*.` allowed as the
+/// first label), lowercased.
+pub fn parse_san(s: &str) -> Result<String> {
+    let s = s.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    let labels: Vec<&str> = s.split('.').collect();
+    let valid = !s.is_empty()
+        && s.len() <= 253
+        && labels.iter().enumerate().all(|(i, l)| {
+            (i == 0 && *l == "*" && labels.len() > 2)
+                || (!l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        });
+    anyhow::ensure!(valid, "{s:?} is neither an IP address nor a DNS name");
+    Ok(s)
+}
+
+/// `names` parsed, sorted, without duplicates and built-in names.
+fn extra_names(names: &[String]) -> Result<Vec<String>> {
+    let mut out = names.iter().map(|n| parse_san(n)).collect::<Result<Vec<_>>>()?;
+    out.retain(|n| !SERVER_NAMES.contains(&n.as_str()));
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 pub struct ServerTls {
@@ -70,8 +104,10 @@ pub const RAFT_ALPN: &[u8] = b"litek8s-raft";
 
 impl ServerTls {
     /// The serving certificate from `<data_dir>/tls.json` (created if
-    /// missing) and the client CA derived from `client_ca_seed`.
-    pub fn load_or_create(data_dir: Option<&Path>, client_ca_seed: [u8; 32]) -> Result<Self> {
+    /// missing, issued again by the same CA when `tls_sans` changed) and the
+    /// client CA derived from `client_ca_seed`.
+    pub fn load_or_create(data_dir: Option<&Path>, client_ca_seed: [u8; 32], tls_sans: &[String]) -> Result<Self> {
+        let extra_names = extra_names(tls_sans)?;
         if let Some(dir) = data_dir {
             std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
         }
@@ -89,15 +125,28 @@ impl ServerTls {
             let b64 = base64::engine::general_purpose::STANDARD;
             b64.decode(&s.cert_der).is_ok_and(|der| has_authority_key_identifier(&der))
         });
-        let stored = match existing {
-            Some(s) => s,
-            None => {
-                let fresh = generate()?;
+        let fresh = match &existing {
+            Some(s) if s.extra_names == extra_names => None,
+            Some(s) if s.ca_key_der.is_none() => {
+                eprintln!(
+                    "apiserver: --tls-san not applied: this cluster's CA was made by an earlier litek8s that did not keep its key, \
+                     so its serving certificate cannot be issued again (it keeps the names {:?})",
+                    s.extra_names
+                );
+                None
+            }
+            Some(s) => Some(reissue(s, &extra_names)?),
+            None => Some(generate(&extra_names)?),
+        };
+        let stored = match (fresh, existing) {
+            (Some(fresh), _) => {
                 if let Some(p) = &path {
                     super::server::write_private(p, serde_json::to_vec(&fresh)?)?;
                 }
                 fresh
             }
+            (None, Some(s)) => s,
+            (None, None) => unreachable!("a missing certificate is always generated"),
         };
         let b64 = base64::engine::general_purpose::STANDARD;
         let cert = CertificateDer::from(b64.decode(&stored.cert_der)?);
@@ -326,19 +375,44 @@ pub fn certificate_subject(der: &[u8]) -> Option<(String, Vec<String>)> {
     Some((user?, groups))
 }
 
-fn generate() -> Result<Stored> {
-    let ca_key = KeyPair::generate()?;
+/// The cluster CA's certificate parameters. Issuing with them again over the
+/// same key gives the issuer name and key identifier of the original, so
+/// [`reissue`] needs only the key.
+fn ca_params() -> Result<CertificateParams> {
     let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params.distinguished_name.push(DnType::CommonName, "litek8s-ca");
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign, KeyUsagePurpose::DigitalSignature];
     ca_params.not_before = rcgen::date_time_ymd(2025, 1, 1);
     ca_params.not_after = rcgen::date_time_ymd(2125, 1, 1);
-    let ca = ca_params.self_signed(&ca_key)?;
+    Ok(ca_params)
+}
 
+fn generate(extra_names: &[String]) -> Result<Stored> {
+    let ca_key = KeyPair::generate()?;
+    let ca = ca_params()?.self_signed(&ca_key)?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    serving(ca.pem(), b64.encode(ca.der()), &ca, &ca_key, extra_names)
+}
+
+/// `stored` with a new serving certificate for `extra_names`, from the same CA.
+fn reissue(stored: &Stored, extra_names: &[String]) -> Result<Stored> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let der = b64.decode(stored.ca_key_der.as_deref().context("no CA key")?)?;
+    let ca_key = KeyPair::try_from(der.as_slice()).context("reading the CA key")?;
+    let ca = ca_params()?.self_signed(&ca_key)?;
+    serving(stored.ca_pem.clone(), stored.ca_der.clone(), &ca, &ca_key, extra_names)
+}
+
+fn serving(ca_pem: String, ca_der: String, ca: &rcgen::Certificate, ca_key: &KeyPair, extra_names: &[String]) -> Result<Stored> {
     let mut names: Vec<String> = SERVER_NAMES.iter().map(|s| s.to_string()).collect();
     if let Ok(host) = hostname() {
         names.push(host);
+    }
+    for name in extra_names {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
     }
     let server_key = KeyPair::generate()?;
     let mut params = CertificateParams::new(names)?;
@@ -350,14 +424,16 @@ fn generate() -> Result<Stored> {
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
     params.not_before = rcgen::date_time_ymd(2025, 1, 1);
     params.not_after = rcgen::date_time_ymd(2125, 1, 1);
-    let cert = params.signed_by(&server_key, &ca, &ca_key)?;
+    let cert = params.signed_by(&server_key, ca, ca_key)?;
 
     let b64 = base64::engine::general_purpose::STANDARD;
     Ok(Stored {
-        ca_pem: ca.pem(),
-        ca_der: b64.encode(ca.der()),
+        ca_pem,
+        ca_der,
         cert_der: b64.encode(cert.der()),
         key_der: b64.encode(server_key.serialize_der()),
+        ca_key_der: Some(b64.encode(ca_key.serialize_der())),
+        extra_names: extra_names.to_vec(),
     })
 }
 
@@ -560,7 +636,7 @@ mod tests {
     #[test]
     fn serving_certificate_names_its_issuer_key() {
         let b64 = base64::engine::general_purpose::STANDARD;
-        let stored = generate().unwrap();
+        let stored = generate(&[]).unwrap();
         assert!(has_authority_key_identifier(&b64.decode(&stored.cert_der).unwrap()));
     }
 
@@ -587,7 +663,7 @@ mod tests {
     /// ends up with against [`ServerTls::accept`].
     async fn negotiated_group(groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>) -> rustls::NamedGroup {
         use rustls::pki_types::pem::PemObject;
-        let server = ServerTls::load_or_create(None, [7; 32]).unwrap();
+        let server = ServerTls::load_or_create(None, [7; 32], &[]).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from_pem_slice(server.ca_pem().as_bytes()).unwrap()).unwrap();
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -613,5 +689,73 @@ mod tests {
         // busybox lists P-256 first but must get X25519 (see `accept`).
         assert_eq!(negotiated_group(vec![SECP256R1, X25519]).await, rustls::NamedGroup::X25519);
         assert_eq!(negotiated_group(vec![SECP256R1]).await, rustls::NamedGroup::secp256r1);
+    }
+
+    /// Whether a client trusting only `ca_pem` accepts `server` as `name`.
+    async fn verifies_as(server: &ServerTls, ca_pem: &str, name: &str) -> bool {
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(ca_pem.as_bytes()).unwrap()).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+        let connect = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(name, a);
+        let (client, _) = tokio::join!(connect, server.accept(b));
+        client.is_ok()
+    }
+
+    #[tokio::test]
+    async fn tls_sans_change_the_serving_certificate_but_not_the_ca() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ServerTls::load_or_create(Some(dir.path()), [7; 32], &[]).unwrap();
+        let ca = first.ca_pem().to_string();
+        assert!(verifies_as(&first, &ca, "kubernetes.default.svc").await);
+        assert!(!verifies_as(&first, &ca, "k8s.example.com").await);
+
+        let sans = vec!["K8S.example.com.".to_string(), "203.0.113.7".to_string(), "k8s.example.com".to_string()];
+        let second = ServerTls::load_or_create(Some(dir.path()), [7; 32], &sans).unwrap();
+        assert_eq!(second.ca_pem(), ca, "joined nodes and kubeconfigs pin the CA");
+        assert!(verifies_as(&second, &ca, "k8s.example.com").await);
+        assert!(verifies_as(&second, &ca, "203.0.113.7").await);
+        assert!(verifies_as(&second, &ca, "kubernetes.default.svc").await);
+        let stored: Stored = serde_json::from_slice(&std::fs::read(dir.path().join("tls.json")).unwrap()).unwrap();
+        assert_eq!(stored.extra_names, ["203.0.113.7", "k8s.example.com"]);
+
+        // Same names: the stored certificate is kept as it is.
+        let before = std::fs::read(dir.path().join("tls.json")).unwrap();
+        ServerTls::load_or_create(Some(dir.path()), [7; 32], &["203.0.113.7".into(), "k8s.example.com".into()]).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("tls.json")).unwrap(), before);
+
+        let third = ServerTls::load_or_create(Some(dir.path()), [7; 32], &[]).unwrap();
+        assert_eq!(third.ca_pem(), ca);
+        assert!(!verifies_as(&third, &ca, "k8s.example.com").await);
+    }
+
+    #[test]
+    fn a_ca_without_its_key_keeps_its_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = generate(&[]).unwrap();
+        old.ca_key_der = None;
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(dir.path().join("tls.json"), &bytes).unwrap();
+        let server = ServerTls::load_or_create(Some(dir.path()), [7; 32], &["k8s.example.com".into()]).unwrap();
+        assert_eq!(server.ca_pem(), old.ca_pem);
+        assert_eq!(std::fs::read(dir.path().join("tls.json")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn san_values() {
+        assert_eq!(parse_san(" API.Example.com. ").unwrap(), "api.example.com");
+        assert_eq!(parse_san("*.example.com").unwrap(), "*.example.com");
+        assert_eq!(parse_san("10.0.0.1").unwrap(), "10.0.0.1");
+        assert_eq!(parse_san("2001:DB8::1").unwrap(), "2001:db8::1");
+        assert_eq!(parse_san("vault").unwrap(), "vault");
+        for bad in ["", "https://k8s.example.com", "k8s.example.com:6443", "a..b", "-a.example.com", "*.com", "a.*.com", "a_b.example.com"] {
+            assert!(parse_san(bad).is_err(), "{bad:?}");
+        }
     }
 }

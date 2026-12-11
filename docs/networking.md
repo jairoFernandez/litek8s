@@ -179,6 +179,29 @@ Without it, agents still try the address they dial the server at for the
 server's node, and the server learns every agent's public endpoint from its
 packets. Open UDP 51820 (`--wireguard-port`) in the VM's security group.
 
+## The API under other names
+
+The API server's certificate is valid for `kubernetes.default.svc` and the
+other in-cluster names, `localhost`, `127.0.0.1` and the machine's hostname.
+The kubeconfigs litek8s writes connect to any address with
+`tls-server-name: kubernetes.default.svc`, and Argo CD's cluster secrets
+can do the same (`tlsClientConfig.serverName`). Clients that cannot
+(Vault's Kubernetes auth, which calls TokenReview; a tunnel or load
+balancer's DNS name) need the name in the certificate: give it with
+`--tls-san`, repeatable or comma-separated, DNS names (`*.` allowed as the
+first label) or IP addresses.
+
+```bash
+litek8s install server --tls-san k8s.example.com,203.0.113.7   # or: litek8s apiserver ... --tls-san ...
+```
+
+The certificate is issued again by the same CA when the names change, at
+the next start: joined nodes, kubeconfigs and the join token keep working.
+Each HA server has its own certificate, so behind a load balancer give
+every server the same names. A cluster made by a litek8s without `--tls-san` did
+not keep its CA's key and cannot be given more names; its server logs that
+`--tls-san` was not applied.
+
 ## LoadBalancer Services on servers and nodes
 
 A LoadBalancer Service's status points at a node's `InternalIP`, and every
