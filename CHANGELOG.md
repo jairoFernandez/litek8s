@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **`--tls-san` on `apiserver` (and so `install server`, cluster files)**:
+  more DNS names and IP addresses for the API server's serving
+  certificate, as k3s's flag, for clients that reach the API under a name
+  of their own and cannot override the TLS server name (Vault's Kubernetes
+  auth calling TokenReview through a tunnel, a load balancer's DNS name).
+  The certificate is issued again by the same CA whenever the names
+  change, so joined nodes, kubeconfigs and the join token keep working.
+  The CA's key is now kept in `tls.json`; clusters made by an earlier
+  release never stored it, and keep their certificate (the server logs
+  that `--tls-san` was not applied).
+
 ## 0.2.28
 
 - **The object store is readable by its owner only**: `objects.wal` holds

@@ -443,6 +443,8 @@ enum Command {
         node_ip: Option<std::net::IpAddr>,
         #[arg(long, help = "Address joining nodes reach this server at, for the printed join command (default: --node-ip)")]
         advertise_address: Option<String>,
+        #[arg(long, value_name = "NAME", value_delimiter = ',', value_parser = crate::kube::tls::parse_san, help = "Another DNS name or IP address clients reach the API at, for the serving certificate (repeatable or comma-separated; the CA stays the same)")]
+        tls_san: Vec<String>,
         #[arg(long, default_value = "10.42.0.0/16", help = "Pod network of the cluster; each node gets one block of it")]
         cluster_cidr: String,
         #[arg(long, default_value_t = 24, help = "Prefix length of each node's pod CIDR")]
@@ -848,6 +850,7 @@ pub async fn run() -> Result<()> {
             runtime,
             node_ip,
             advertise_address,
+            tls_san,
             cluster_cidr,
             node_cidr_mask_size,
             token,
@@ -921,6 +924,7 @@ pub async fn run() -> Result<()> {
                 obs: obs.config()?,
                 authorization_mode,
                 token_auth: authn.config()?,
+                tls_sans: tls_san,
             })
             .await
         }
