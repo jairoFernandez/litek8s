@@ -1,0 +1,138 @@
+name: footprint
+
+# What litek8s and k3s minimal take on a small node, measured again instead
+# of quoted from an old release: bench/run.sh kube-crun k3s-minimal in fresh
+# 2 vCPU / 1 GiB qemu+KVM guests on the runner, the same harness and probes
+# that produced the tables in bench/RESULTS.md. The run's summary holds the
+# report (bench/report.py) and the raw JSON is uploaded, so the published
+# numbers can be refreshed from a run rather than re-measured by hand.
+#
+# The figures in RESULTS.md were measured on v0.2.1 and went stale while
+# observability, HA, the overlay relay and the MCP server landed in the same
+# binary; CI compared API latency (perf.yml) but nothing watched the
+# footprint. This closes that: every release re-measures what users install,
+# and the weekly run catches drift in between.
+#
+# `litek8s` input: a release tag (or `latest`) measures that release's
+# published binary, checked against SHA256SUMS; empty builds this checkout.
+# Needs a runner with /dev/kvm; without it qemu would emulate and the CPU
+# numbers would be meaningless, so the job stops instead.
+# Same run locally: LITEK8S_BIN=<binary> bench/run.sh kube-crun k3s-minimal.
+
+on:
+  release:
+    types: [published]
+  schedule:
+    # Mondays, 05:00 UTC.
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      litek8s:
+        description: "Release tag to measure, `latest`, or empty to build this checkout"
+        default: latest
+      kube-args:
+        description: "Extra `litek8s apiserver` flags (e.g. --no-observability)"
+        default: ""
+      idle-seconds:
+        description: "Length of each idle window"
+        default: "300"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  footprint:
+    name: litek8s vs k3s minimal on a 1 GiB guest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: KVM
+        run: |
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::this runner has no /dev/kvm; the guests would be emulated and the numbers meaningless"
+            exit 1
+          fi
+          # The runner's user is not in the kvm group.
+          sudo chmod 666 /dev/kvm
+          kvm-ok 2>/dev/null || true
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils genisoimage >/dev/null
+
+      # A release tag measures the binary users actually install; with no tag
+      # the checkout is built, which is what the weekly run wants.
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.litek8s == '')
+      - uses: Swatinem/rust-cache@v2
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.litek8s == '')
+        with:
+          save-if: false
+
+      - name: The binary under test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A release run measures its own tag.
+          WANT: ${{ github.event.release.tag_name || inputs.litek8s }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WANT" ]]; then
+            cargo build --release
+            echo "LITEK8S_BIN=$PWD/target/release/litek8s" >> "$GITHUB_ENV"
+            echo "UNDER_TEST=$(git rev-parse --short HEAD) (built here)" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          dir="$RUNNER_TEMP/release"; mkdir -p "$dir"
+          args=(--dir "$dir" --pattern '*-linux-x86_64.tar.gz' --pattern SHA256SUMS)
+          if [[ "$WANT" == latest ]]; then
+            gh release download --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          else
+            gh release download "$WANT" --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          fi
+          cd "$dir"
+          # Only the line for the file we took; SHA256SUMS covers every asset.
+          grep -- '-linux-x86_64.tar.gz' SHA256SUMS | sha256sum -c -
+          tar xzf ./*-linux-x86_64.tar.gz
+          bin="$(find . -name litek8s -type f -perm -u+x | head -1)"
+          [[ -n "$bin" ]] || { echo "::error::no litek8s binary in the release archive"; exit 1; }
+          echo "LITEK8S_BIN=$dir/${bin#./}" >> "$GITHUB_ENV"
+          echo "UNDER_TEST=$(basename ./*-linux-x86_64.tar.gz)" >> "$GITHUB_ENV"
+
+      - name: Measure
+        env:
+          OUT: ${{ runner.temp }}/footprint
+          BENCH_WORK: ${{ runner.temp }}/bench-work
+          IDLE_SECS: ${{ inputs.idle-seconds || '300' }}
+          VM_MEM: "1024"
+          VM_CPUS: "2"
+          KUBE_ARGS: ${{ inputs.kube-args || '' }}
+          LITEK8S_COMMIT: ${{ github.sha }}
+        run: bench/run.sh kube-crun k3s-minimal
+
+      - name: Report
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/footprint
+          IDLE_SECS: ${{ inputs.idle-seconds || '300' }}
+        run: |
+          {
+            echo "## Footprint: \`${UNDER_TEST:-unknown}\` vs k3s minimal"
+            echo
+            echo "Fresh 2 vCPU / 1 GiB Ubuntu 24.04 guests under qemu+KVM on a $(nproc)-vCPU"
+            echo "\`ubuntu-24.04\` runner, ${IDLE_SECS} s windows. Raw JSON in the run's artifacts."
+            echo
+            python3 bench/report.py "$OUT" 2>&1 || echo "(report.py failed; see the raw JSON)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: footprint-${{ github.run_id }}
+          path: ${{ runner.temp }}/footprint

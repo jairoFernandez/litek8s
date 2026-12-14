@@ -737,6 +737,15 @@ the guest needs more; another dev VM on the same Mac, up for a day with one
 cluster: 1050 MiB). Stopping the VM (`dev down` of its last cluster) hands
 it back ([docs/dev.md](../docs/dev.md#memory-on-macos)).
 
+**Kept current by CI.** This table was measured by hand and then went stale
+while observability, HA, the overlay relay and the MCP server landed in the
+same binary — `perf.yml` watched API latency, nothing watched the footprint.
+The `footprint` workflow now runs these two phases on every published
+release (measuring that release's own binary, checked against SHA256SUMS)
+and weekly on `main`, writing the report to the run's summary and uploading
+the raw JSON. Numbers quoted here, in the README and on the site should come
+from the newest run for the release in question, not from this section.
+
 **Rerun:** `LITEK8S_BIN=<linux binary> bench/run.sh kube-crun k3s-minimal`,
 `KUBE_ARGS=--no-observability` for the other column;
 `python3 bench/results/2026-10-21-footprint-x86-kvm/summarize.py <results dir>`
@@ -865,6 +874,10 @@ python3 bench/argocd_report.py bench/results/<run1> bench/results/<run2>   # poo
 IDLE_SECS=60 SETTLE_SECS=10 bench/run.sh k3s-minimal   # quick look
 python3 bench/report.py bench/results/<timestamp>      # tables from raw JSON
 ```
+
+In CI the same two phases run in `.github/workflows/footprint.yml` (per
+release, weekly, or `workflow_dispatch` with a release tag to measure a
+published binary); its artifact is a results directory `report.py` reads.
 
 Needs Homebrew `qemu` (aarch64 + edk2 firmware) and Docker (to cross-build the linux binary
 in the `rust:1.90` image, or pass `LITEK8S_BIN`). It downloads the Ubuntu 24.04 arm64 cloud

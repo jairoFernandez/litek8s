@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The footprint is measured again on every release**: the `footprint`
+  workflow runs `bench/run.sh kube-crun k3s-minimal` in fresh 2 vCPU / 1 GiB
+  guests under qemu+KVM, measuring the release's own published binary
+  against k3s minimal, and weekly on `main`. The memory and CPU tables in
+  [bench/RESULTS.md](bench/RESULTS.md) were measured by hand on v0.2.1 and
+  stayed there while observability, HA, the overlay relay and the MCP server
+  landed in the same binary: CI compared API latency but nothing watched
+  what litek8s takes on a small node.
+
 ## 0.2.29
 
 - **Post-quantum key exchange in TLS**: the TLS stack moves from ring to
