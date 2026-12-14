@@ -737,15 +737,10 @@ the guest needs more; another dev VM on the same Mac, up for a day with one
 cluster: 1050 MiB). Stopping the VM (`dev down` of its last cluster) hands
 it back ([docs/dev.md](../docs/dev.md#memory-on-macos)).
 
-**Not comparable with a release from 0.2.12 on.** Every run above measured a
-release that neither authenticated clients nor served TLS: 0.2.12 turned on
-TLS and RBAC by default. A current release therefore carries work these
-numbers never included, and part of any growth against them is that work
-rather than overhead. The first CI run (0.2.29, x86_64 GitHub runner, one
-round) put the control plane at **28.3 MiB** idle against the 23.2 MiB below,
-with the binary at 45.4 MiB against 38.3 MiB — PSS counts the code pages a
-process touched, so a larger binary alone moves it. Treat the two as
-different measurements, not a trend, until a run measures both modes.
+**Measured again on 0.2.29; see the section below.** The table here is of
+v0.2.1 and is kept as the record of that release. Two things changed under
+it: litek8s grew (23.2 -> 28.4 MiB idle), and so did k3s (567 -> 637.5 MiB,
+v1.36.5 -> v1.37.3), so the ratio moved less than either number.
 
 **Kept current by CI.** This table was measured by hand and then went stale
 while observability, HA, the overlay relay and the MCP server landed in the
@@ -760,6 +755,55 @@ from the newest run for the release in question, not from this section.
 `KUBE_ARGS=--no-observability` for the other column;
 `python3 bench/results/2026-10-21-footprint-x86-kvm/summarize.py <results dir>`
 after collecting rounds as `r<N>-{on,off,k3s}`.
+
+## Footprint of the 0.2.29 release (2026-12-13, x86_64/KVM, in CI)
+
+The first runs of the `footprint` workflow (`.github/workflows/footprint.yml`),
+measuring the published `litek8s-v0.2.29-linux-x86_64` binary (checked against
+SHA256SUMS) with `apiserver --runtime crun` against k3s v1.37.3+k3s1 minimal
+(`--disable=traefik,servicelb,metrics-server,local-storage`). Fresh Ubuntu
+24.04 amd64 guests of 2 vCPU / 1 GiB, no swap, under qemu+KVM on GitHub's
+`ubuntu-24.04` runners; 60 s settle then a 300 s window, one round per cell.
+Raw data: the runs' artifacts
+([49196453889](https://github.com/jairoFernandez/litek8s/actions/runs/49196453889),
+[49196495165](https://github.com/jairoFernandez/litek8s/actions/runs/49196495165)).
+
+| metric | **litek8s 0.2.29** | k3s minimal | v0.2.1 (above) |
+|---|---|---|---|
+| Whole orchestrator, 0 workloads (PSS) | **28.4 MiB** | 637.5 MiB | 23.2 / 567 |
+| Whole orchestrator, 5 nginx (PSS) | **40.1 MiB** | 594.1 MiB | 33.5 / 579 |
+| Idle CPU, 0 workloads (% of one vCPU) | **0.09 %** | 2.94 % | 0.07 / 1.61 |
+| Idle CPU, 5 nginx (% of one vCPU) | **0.22 %** | 3.65 % | 0.16 / 2.21 |
+| Apply -> first Ready pod (median of 5) | **0.08 s** | 0.67 s | 0.08 / 0.76 |
+| Disk used after install (no workload images) | **55.8 MiB** | 685.5 MiB | 47 / 438 |
+| Orchestrator binary | 45.4 MiB | 77.9 MiB | 38.3 / 68.1 |
+| Control-plane write() during the 5-pod window | **38 KiB/min** | 2,010 KiB/min | — |
+
+**Read:** the whole control plane (API server, object store, controllers,
+scheduler, DNS, service proxy, node agent, metrics, logs and alerts) idles at
+**28.4 MiB, 22x less than k3s minimal**; with five nginx pods the whole
+orchestrator, runtime included, is **40.1 MiB, 15x less**.
+
+**Authentication and RBAC are not what grew.** v0.2.1 had neither (0.2.12
+added them), so the obvious reading of 23.2 -> 28.4 MiB was that the new
+number pays for work the old one did not do. A run with
+`KUBE_ARGS=--authorization-mode=AlwaysAllow` says otherwise: **28.3 MiB idle
+and 40.1 MiB with five pods**, within noise of the default. Note this does
+not isolate TLS, which the server sets up in either mode. What is left is the
+features that landed since (observability, the HA control plane, the overlay
+relay, the MCP server) and the binary itself, 38.3 -> 45.4 MiB: PSS counts
+the code pages a process touched, so a larger binary moves it on its own.
+
+**k3s grew too**, 567 -> 637.5 MiB idle between v1.36.5 and v1.37.3, so the
+ratio moved less than litek8s's own number did.
+
+**Caveat:** one round per cell, where the v0.2.1 table pooled three rounds of
+six samples. The 120 s-window verification run put the control plane at
+28.2 MiB against this run's 28.4, so the memory figure is stable; the CPU
+averages are the ones that want more rounds.
+
+**Rerun:** `gh workflow run footprint -f litek8s=<tag|latest> -f idle-seconds=300`,
+`-f kube-args=--authorization-mode=AlwaysAllow` for the A/B.
 
 ## Remote node over SSH (litek8s only)
 

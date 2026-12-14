@@ -12,7 +12,7 @@ export const en = {
   meta: {
     title: 'litek8s · a lightweight Kubernetes in one binary',
     description:
-      'The real Kubernetes API in one Rust binary: local dev clusters in a second, a Docker-compatible API, built-in metrics and logs, HA. Idles at 23 MiB.',
+      'The real Kubernetes API in one Rust binary: local dev clusters in a second, a Docker-compatible API, built-in metrics and logs, HA. Idles at 28 MiB.',
     // Alt text of the social card (public/og.png).
     imageAlt: 'litek8s: a lightweight Kubernetes in one binary',
   },
@@ -44,7 +44,7 @@ export const en = {
   },
   hero: {
     badge: 'v0.2 · early preview · Apache-2.0',
-    lines: ['A whole Kubernetes', 'in one binary,', 'idling at 23 MiB.'],
+    lines: ['A whole Kubernetes', 'in one binary,', 'idling at 28 MiB.'],
     lead:
       'litek8s serves the real Kubernetes API, so kubectl, Helm and Argo CD work unchanged. The control plane, scheduler, controllers, DNS, service proxy and node agent are one Rust process. For local development, home labs and the edge.',
     primary: 'Install',
@@ -128,13 +128,13 @@ export const en = {
     rows: [
       {
         label: 'Whole orchestrator, 5 nginx pods',
-        note: 'PSS, v0.2.1; idle, no pods: 23.2 vs 567',
+        note: 'PSS, 0.2.29; idle, no pods: 28.4 vs 637.5',
         unit: 'MiB',
         bars: [
-          { name: 'litek8s', value: 33.5, us: true },
-          { name: 'k3s minimal', value: 579 },
+          { name: 'litek8s', value: 40.1, us: true },
+          { name: 'k3s minimal', value: 594.1 },
         ],
-        href: blob('bench/RESULTS.md#footprint-of-the-v021-release-2026-10-21-x86_64kvm'),
+        href: blob('bench/RESULTS.md#footprint-of-the-0229-release-2026-12-13-x86_64kvm-in-ci'),
         src: 'bench/RESULTS.md',
       },
       {

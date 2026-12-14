@@ -18,7 +18,7 @@ they have. litek8s was written for exactly this hardware.
 litek8s serves the real Kubernetes API, so `kubectl`, Helm and Argo CD work
 unchanged, but the API server, controllers, scheduler, DNS, service proxy
 and node agent are **one Rust process**. On a 1 GiB x86_64 VM the whole
-control plane idles at **23 MiB**, against 567 MiB for a minimal k3s
+control plane idles at **28 MiB**, against 637 MiB for a minimal k3s
 ([the numbers and how they were measured](/docs/numbers/)). On a Pi with
 1–4 GiB of RAM, that difference is what is left for your pods.
 

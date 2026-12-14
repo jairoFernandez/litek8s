@@ -31,8 +31,8 @@ and fine print in [Numbers](/docs/numbers/).
 
 | | litek8s | reference |
 |---|---|---|
-| Whole control plane, idle, no pods (1 GiB x86_64 VM) | **23 MiB** | k3s minimal: 567 MiB |
-| Whole orchestrator with 5 nginx pods | **33.5 MiB** | k3s minimal: 579 MiB |
+| Whole control plane, idle, no pods (1 GiB x86_64 VM) | **28.4 MiB** | k3s minimal: 637.5 MiB |
+| Whole orchestrator with 5 nginx pods | **40.1 MiB** | k3s minimal: 594.1 MiB |
 | Argo CD + one synced app, orchestrator memory | **90 MiB** | k3s minimal: 900 MiB |
 | `dev up` → node Ready, Linux / macOS | **0.17 s / 1.28 s** | kind 31.6 s / 34.3 s, k3d 11.1 s / 10.4 s |
 | GitHub Actions job: e2e of a Helm chart | **21 s** | kind: 79 s |
