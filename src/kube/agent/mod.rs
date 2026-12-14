@@ -21,6 +21,8 @@
 pub(crate) mod crun;
 pub mod cdi;
 pub mod hub;
+#[cfg(test)]
+mod image_pull;
 mod kubelet;
 pub mod netpol;
 mod obs;
@@ -356,7 +358,9 @@ impl<R: PodRuntime> Agent<R> {
     /// Whether `image` is ready to run; if not, a pull is started (once per
     /// image and credentials, shared by every pod that needs it) and `notify`
     /// hears when it finishes. `Err` is the last pull failure, retried after
-    /// a back-off. `auth`: from the pod's `imagePullSecrets`.
+    /// a back-off. `auth`: from the pod's `imagePullSecrets`. `always`: the
+    /// image counts as ready only once the runtime has checked the registry
+    /// again, so a moved tag is picked up.
     pub(crate) fn image_ready(
         self: &Arc<Self>,
         image: &str,
@@ -372,7 +376,11 @@ impl<R: PodRuntime> Agent<R> {
         };
         let mut images = self.images.lock().unwrap();
         match images.get_mut(&key) {
-            Some(ImageState::Ready) => return Ok(true),
+            // `always` (imagePullPolicy: Always) asks the runtime to
+            // revalidate the tag against the registry, so a pulled image is
+            // not enough; the caller asks for it once per container start
+            // attempt, since a pull in flight must not restart the check.
+            Some(ImageState::Ready) if !always => return Ok(true),
             Some(ImageState::Pulling(waiters)) => {
                 waiters.push(notify.clone());
                 return Ok(false);
