@@ -19,7 +19,14 @@ def load(name):
     if not os.path.exists(path):
         return None
     with open(path) as f:
-        return json.load(f)
+        try:
+            return json.load(f)
+        except json.JSONDecodeError:
+            # A phase that died mid-write (the file is the shell's partial
+            # redirect): report what the other phases measured instead of
+            # losing the whole run.
+            print(f"<!-- {name} is not valid JSON; the phase that wrote it failed -->")
+            return None
 
 
 def mib(kib):

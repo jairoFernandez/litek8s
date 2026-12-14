@@ -737,6 +737,16 @@ the guest needs more; another dev VM on the same Mac, up for a day with one
 cluster: 1050 MiB). Stopping the VM (`dev down` of its last cluster) hands
 it back ([docs/dev.md](../docs/dev.md#memory-on-macos)).
 
+**Not comparable with a release from 0.2.12 on.** Every run above measured a
+release that neither authenticated clients nor served TLS: 0.2.12 turned on
+TLS and RBAC by default. A current release therefore carries work these
+numbers never included, and part of any growth against them is that work
+rather than overhead. The first CI run (0.2.29, x86_64 GitHub runner, one
+round) put the control plane at **28.3 MiB** idle against the 23.2 MiB below,
+with the binary at 45.4 MiB against 38.3 MiB — PSS counts the code pages a
+process touched, so a larger binary alone moves it. Treat the two as
+different measurements, not a trend, until a run measures both modes.
+
 **Kept current by CI.** This table was measured by hand and then went stale
 while observability, HA, the overlay relay and the MCP server landed in the
 same binary — `perf.yml` watched API latency, nothing watched the footprint.

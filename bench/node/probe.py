@@ -334,9 +334,35 @@ def cpu_diff(a, b):
 # ---------------------------------------------------------------- Kubernetes API clients
 
 
+# `litek8s apiserver` authenticates and enforces RBAC from 0.2.12 on:
+# anonymous requests reach only /healthz, /livez, /readyz, /version and
+# /cacerts, and anything else is 401. The probe presents the cluster's join
+# token, which authenticates as system:masters; reading it from the data dir
+# here, instead of taking it as an argument, keeps the secret off every
+# command line. Empty (an older release, or AlwaysAllow): no header, as
+# before.
+TOKEN_FILE = os.environ.get("LITEK8S_TOKEN_FILE", "/var/lib/litek8s/apiserver/join-token")
+_token = None
+
+
+def kube_token():
+    global _token
+    if _token is None:
+        try:
+            with open(TOKEN_FILE) as f:
+                _token = f.read().strip()
+        except OSError:
+            _token = ""
+    return _token
+
+
 def kube(url, method, path, body=None):
+    headers = {"Content-Type": "application/json"}
+    token = kube_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
     req = urllib.request.Request(url + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers=headers)
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.load(r)
 
