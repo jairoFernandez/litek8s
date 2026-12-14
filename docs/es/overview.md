@@ -4,7 +4,7 @@
 labs y el edge. Sirve la API real de Kubernetes, así que `kubectl`, Helm y
 Argo CD funcionan sin cambios, pero todo el control plane, el scheduler, los
 controladores, el DNS, el proxy de servicios y el agente de nodo son un solo
-proceso de Rust que en reposo ocupa 23 MiB en Linux (en macOS, más la pequeña
+proceso de Rust que en reposo ocupa 28 MiB en Linux (en macOS, más la pequeña
 VM en la que corre).
 
 ```bash

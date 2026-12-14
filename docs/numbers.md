@@ -5,8 +5,8 @@ linked files have the setup, raw data and caveats.
 
 | | litek8s | reference | source |
 |---|---|---|---|
-| Whole control plane, idle, no pods (PSS, v0.2.1, 1 GiB x86_64 VM) | **23.2 MiB** | k3s minimal: 567 MiB | [bench/RESULTS.md](../bench/RESULTS.md#footprint-of-the-v021-release-2026-10-21-x86_64kvm) |
-| Whole orchestrator, 5 nginx pods (same) | **33.5 MiB** | k3s minimal: 579 MiB | same |
+| Whole control plane, idle, no pods (PSS, 0.2.29, 1 GiB x86_64 VM) | **28.4 MiB** | k3s minimal: 637.5 MiB | [bench/RESULTS.md](../bench/RESULTS.md#footprint-of-the-0229-release-2026-12-13-x86_64kvm-in-ci) |
+| Whole orchestrator, 5 nginx pods (same) | **40.1 MiB** | k3s minimal: 594.1 MiB | same |
 | Argo CD + one synced app, orchestrator memory | **90 MiB** | k3s minimal: 900 MiB | [bench/RESULTS.md](../bench/RESULTS.md#argo-cd-on-k3s-and-on-litek8s-2026-10-19-x86_64kvm) |
 | `dev up` → node Ready, Linux / macOS | **0.17 s / 1.28 s** | kind 31.6 s / 34.3 s, k3d 11.1 s / 10.4 s | [bench/RESULTS.md](../bench/RESULTS.md#local-dev-cluster-litek8s-dev-vs-kind-and-k3d-2026-10-18) |
 | Dev cluster idle memory, Linux | **47 MiB** | kind 526 MiB, k3d 398 MiB | same |

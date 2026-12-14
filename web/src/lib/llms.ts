@@ -10,7 +10,7 @@ const root = path.resolve(process.cwd(), '..');
 const raw = (source: string) => `${REPO.replace('github.com', 'raw.githubusercontent.com')}/${BRANCH}/${source}`;
 
 const SUMMARY = `> A whole Kubernetes in one Rust binary: a local cluster in about a second,
-> spare machines as one cluster, a control plane that idles at 23 MiB. It
+> spare machines as one cluster, a control plane that idles at 28 MiB. It
 > serves the real Kubernetes API (kubectl, Helm, Argo CD work unchanged), plus
 > a Docker Engine API, built-in metrics/logs/alerts, a terminal UI and an MCP
 > server (\`litek8s mcp\`).

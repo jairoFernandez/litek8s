@@ -20,6 +20,17 @@
   stayed there while observability, HA, the overlay relay and the MCP server
   landed in the same binary: CI compared API latency but nothing watched
   what litek8s takes on a small node.
+- **The published figures are the 0.2.29 ones**: the whole control plane
+  idles at 28.4 MiB against k3s minimal's 637.5, 40.1 MiB with five nginx
+  pods (k3s: 594.1), measured by the workflow on the released binary.
+  README, the docs, the site and the hero all said 23 MiB, from v0.2.1. An
+  A/B with `--authorization-mode=AlwaysAllow` (28.3 MiB) rules out the
+  authn and RBAC that v0.2.1 lacked: the growth is the features since, and
+  a binary that went from 38.3 to 45.4 MiB, which PSS counts.
+- **The benchmark harness authenticates**, so it can measure any release
+  from 0.2.12 on: `bench/node/probe.py` sent no credentials and every
+  request it made was 401 once RBAC was on, and `bench/report.py` now
+  reports the phases that did finish when one dies mid-write.
 
 ## 0.2.29
 

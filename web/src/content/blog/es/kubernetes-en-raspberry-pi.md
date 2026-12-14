@@ -21,7 +21,7 @@ litek8s sirve la API real de Kubernetes, así que `kubectl`, Helm y Argo CD
 funcionan sin cambios, pero el API server, los controladores, el scheduler,
 el DNS, el proxy de servicios y el agente de nodo son **un solo proceso de
 Rust**. En una VM x86_64 de 1 GiB todo el plano de control queda en reposo
-con **23 MiB**, contra 567 MiB de un k3s mínimo
+con **28 MiB**, contra 637 MiB de un k3s mínimo
 ([los números y cómo se midieron](/es/docs/numbers/)). En una Pi con 1–4 GiB
 de RAM, esa diferencia es lo que queda para tus pods.
 

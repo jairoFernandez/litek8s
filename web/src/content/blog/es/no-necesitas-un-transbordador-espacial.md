@@ -32,8 +32,8 @@ letra pequeña en [Números](/es/docs/numbers/).
 
 | | litek8s | referencia |
 |---|---|---|
-| Control plane completo, en reposo, sin pods (VM x86_64 de 1 GiB) | **23 MiB** | k3s mínimo: 567 MiB |
-| Orquestador completo con 5 pods nginx | **33,5 MiB** | k3s mínimo: 579 MiB |
+| Control plane completo, en reposo, sin pods (VM x86_64 de 1 GiB) | **28,4 MiB** | k3s mínimo: 637,5 MiB |
+| Orquestador completo con 5 pods nginx | **40,1 MiB** | k3s mínimo: 594,1 MiB |
 | Argo CD + una app sincronizada, memoria del orquestador | **90 MiB** | k3s mínimo: 900 MiB |
 | `dev up` → nodo Ready, Linux / macOS | **0,17 s / 1,28 s** | kind 31,6 s / 34,3 s, k3d 11,1 s / 10,4 s |
 | Job de GitHub Actions: e2e de un chart de Helm | **21 s** | kind: 79 s |

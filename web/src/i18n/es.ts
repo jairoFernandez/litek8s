@@ -15,7 +15,7 @@ export const es: Dict = {
   meta: {
     title: 'litek8s · un Kubernetes ligero en un solo binario',
     description:
-      'La API real de Kubernetes en un binario de Rust: clusters de desarrollo en un segundo, una API compatible con Docker, métricas y logs integrados, HA. En reposo usa 23 MiB.',
+      'La API real de Kubernetes en un binario de Rust: clusters de desarrollo en un segundo, una API compatible con Docker, métricas y logs integrados, HA. En reposo usa 28 MiB.',
     imageAlt: 'litek8s: un Kubernetes ligero en un solo binario',
   },
   links: { ...en.links, docs: docs(), rss: '/es/blog/rss.xml' },
@@ -38,7 +38,7 @@ export const es: Dict = {
   hero: {
     ...en.hero,
     badge: 'v0.2 · vista previa · Apache-2.0',
-    lines: ['Un Kubernetes completo', 'en un solo binario,', 'en reposo con 23 MiB.'],
+    lines: ['Un Kubernetes completo', 'en un solo binario,', 'en reposo con 28 MiB.'],
     lead:
       'litek8s sirve la API real de Kubernetes, así que kubectl, Helm y Argo CD funcionan sin cambios. El plano de control, el scheduler, los controladores, el DNS, el proxy de servicios y el agente de nodo son un solo proceso de Rust. Para desarrollo local, home labs y el edge.',
     primary: 'Instalar',
@@ -72,7 +72,7 @@ export const es: Dict = {
     rows: en.numbers.rows.map((r, i) => ({
       ...r,
       ...[
-        { label: 'Orquestador completo, 5 pods de nginx', note: 'PSS, v0.2.1; en reposo, sin pods: 23.2 vs 567' },
+        { label: 'Orquestador completo, 5 pods de nginx', note: 'PSS, 0.2.29; en reposo, sin pods: 28.4 vs 637.5' },
         { label: 'Argo CD + una app sincronizada', note: 'memoria del orquestador' },
         { label: '`dev up` a nodo Ready, Linux', note: 'cluster de desarrollo local' },
         { label: '`dev up` a nodo Ready, macOS', note: 'cluster de desarrollo local' },
