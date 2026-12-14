@@ -5,6 +5,8 @@
 # must fail without a registries.yaml (unknown CA), then with only the CA
 # (no credentials), then with wrong credentials, and run once the file gives
 # the CA and the right credentials. Each change is a `dev down` + `dev up`.
+# Last, a second digest is pushed to the tag the node already pulled: a pod
+# with `imagePullPolicy: Always` must run the new one (#64).
 #
 #   bench/registry-e2e.sh          run it (the cluster stays on failure)
 #   bench/registry-e2e.sh down     delete the cluster and the test's files
@@ -97,7 +99,10 @@ spec:
 EOF
 
 # The registry keeps images in its container: fill it after every start.
+# `seed [source]` copies `source` (busybox:1.36 by default) to $IMAGE, so a
+# later call moves the tag to another digest.
 seed() {
+  local src="${1:-docker://docker.io/library/busybox:1.36}"
   k -n "$NS" rollout status deploy/registry --timeout=180s >/dev/null || fail "the registry did not start"
   k -n "$NS" delete job seed --ignore-not-found --wait=true >/dev/null
   k apply -f - >/dev/null <<EOF
@@ -113,11 +118,11 @@ spec:
         - name: copy
           image: quay.io/skopeo/stable:v1.16
           args: [copy, --dest-tls-verify=false, --dest-creds, "$USER_NAME:$PASSWORD",
-                 docker://docker.io/library/busybox:1.36, docker://$IMAGE]
+                 "$src", docker://$IMAGE]
 EOF
   k -n "$NS" wait --for=condition=complete job/seed --timeout=240s >/dev/null || {
     k -n "$NS" logs job/seed --tail=20 >&2 || true
-    fail "could not copy busybox into the registry"
+    fail "could not copy $src into the registry"
   }
 }
 
@@ -185,6 +190,18 @@ restart "the CA and the credentials"
 seed
 expect "the CA and the credentials" "Running"
 [[ "$(k -n "$NS" exec "app-$STEP" -- busybox | head -1)" == BusyBox* ]] || fail "the pod does not run the registry's busybox"
+
+# The node has pulled this tag; move it to another digest. `Always` asks the
+# registry again on every container start, so the next pod runs the new one
+# (before #64 it ran the digest cached by the pods above, for as long as the
+# agent lived).
+OLD_ID="$(k -n "$NS" get pod "app-$STEP" -o jsonpath='{.status.containerStatuses[0].imageID}')"
+[[ -n "$OLD_ID" ]] || fail "the running pod reports no imageID"
+seed docker://docker.io/library/busybox:1.37
+expect "a digest pushed to the same tag" "Running"
+NEW_ID="$(k -n "$NS" get pod "app-$STEP" -o jsonpath='{.status.containerStatuses[0].imageID}')"
+[[ "$NEW_ID" != "$OLD_ID" ]] || fail "imagePullPolicy: Always kept the digest pulled before the tag moved ($OLD_ID)"
+log "ok: the moved tag -> $NEW_ID"
 
 log "PASS"
 if [[ "${E2E_KEEP:-}" != 1 ]]; then
