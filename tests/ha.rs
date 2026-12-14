@@ -35,6 +35,9 @@ impl Server {
         // loaded, but over 5 s now and then on CI runners.
         // A real server is a process: its exit frees the ports at once.
         let bind = |p: u16| {
+            if p == 0 {
+                return reserve_port();
+            }
             let deadline = Instant::now() + ELECTION;
             loop {
                 match std::net::TcpListener::bind(("127.0.0.1", p)) {
@@ -120,6 +123,36 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// A listener on a port outside the ephemeral range the kernel hands out
+/// (Linux 32768-60999, macOS 49152-65535), rather than `bind(0)`.
+///
+/// A restarted server has to come back on the port its peers know, so the
+/// test rebinds that port by number once the killed one has let it go. From
+/// the ephemeral range that races with the other test binaries nextest runs
+/// in parallel: theirs ask for port 0, and the kernel can hand one of them
+/// the port this test is waiting to rebind, which then fails after `ELECTION`
+/// with "Address already in use". Nothing takes a port from this band unless
+/// it asks for it by number.
+///
+/// The cursor starts from the process id, so two of these processes do not
+/// walk the band in step; each port is handed out already bound, so there is
+/// no gap between finding it free and taking it.
+fn reserve_port() -> std::net::TcpListener {
+    const BAND: std::ops::Range<u16> = 20_000..30_000;
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let span = BAND.end - BAND.start;
+    if NEXT.load(Ordering::Relaxed) == 0 {
+        let _ = NEXT.compare_exchange(0, std::process::id() as u16 % span + 1, Ordering::Relaxed, Ordering::Relaxed);
+    }
+    for _ in 0..span {
+        let i = NEXT.fetch_add(1, Ordering::Relaxed) % span;
+        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", BAND.start + i)) {
+            return l;
+        }
+    }
+    panic!("no free port in {BAND:?}");
 }
 
 const T: Duration = Duration::from_secs(10);
