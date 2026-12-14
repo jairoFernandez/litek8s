@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`imagePullPolicy: Always` checks the registry again** (#64): once an
+  image had been pulled, the node agent answered every later pod from the
+  images it had already pulled, so the registry check the runtime
+  implements never ran. A pod on a moving tag (`:main`, and `:latest`,
+  which defaults to `Always`) silently ran the digest cached when the
+  agent first pulled it, until the agent restarted: a `kubectl rollout
+  restart` on a tag that had moved brought up the old image. The check is
+  now made once per container start, so every (re)start picks up a digest
+  pushed since, and a failed check is retried instead of falling back to
+  the image on the node.
 - **The footprint is measured again on every release**: the `footprint`
   workflow runs `bench/run.sh kube-crun k3s-minimal` in fresh 2 vCPU / 1 GiB
   guests under qemu+KVM, measuring the release's own published binary

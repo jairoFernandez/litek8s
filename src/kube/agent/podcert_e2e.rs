@@ -18,15 +18,19 @@ use crate::kube::{ApiState, certificates, x509};
 
 /// Containers "run" forever; their specs are kept for the test to look at.
 #[derive(Default)]
-struct FakeRuntime {
-    containers: Mutex<HashMap<String, ContainerSpec>>,
+pub(super) struct FakeRuntime {
+    pub(super) containers: Mutex<HashMap<String, ContainerSpec>>,
+    /// Every `pull_image` call: the image and whether the registry was to be
+    /// checked again (`imagePullPolicy: Always`).
+    pub(super) pulls: Mutex<Vec<(String, bool)>>,
 }
 
 impl PodRuntime for FakeRuntime {
     async fn machine(&self) -> Result<MachineInfo> {
         Ok(MachineInfo { cpus: 2, memory: 4 << 30, arch: "amd64".into(), os: "linux".into(), ..Default::default() })
     }
-    async fn pull_image(&self, _: &str, _: bool, _: Option<(String, String)>) -> Result<()> {
+    async fn pull_image(&self, image: &str, always: bool, _: Option<(String, String)>) -> Result<()> {
+        self.pulls.lock().unwrap().push((image.to_string(), always));
         Ok(())
     }
     async fn ensure_volume(&self, _: &str, _: HashMap<String, String>) -> Result<bool> {
@@ -136,7 +140,7 @@ fn sign_pending(api: &ApiState, signer: &str, ca: &rcgen::Certificate, ca_key: &
     n
 }
 
-async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+pub(super) async fn eventually<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     for _ in 0..200 {
         if let Some(v) = check() {
             return v;

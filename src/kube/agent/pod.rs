@@ -71,6 +71,11 @@ struct Container {
     backoff: Duration,
     next_start: Option<Instant>,
     running_since: Option<Instant>,
+    /// The attempt whose registry check `imagePullPolicy: Always` already
+    /// asked for. Without it the check would be asked again on every poll
+    /// while its own pull is in flight, and the container would never leave
+    /// ContainerCreating.
+    pull_checked: Option<u32>,
 }
 
 impl Container {
@@ -96,6 +101,7 @@ impl Container {
             backoff: Duration::ZERO,
             next_start: None,
             running_since: None,
+            pull_checked: None,
         }
     }
 
@@ -813,8 +819,14 @@ impl<R: PodRuntime> Worker<R> {
     async fn start(&mut self, init: bool, i: usize) -> bool {
         let tx = self.tx.clone();
         let (image, always) = {
-            let c = if init { &self.init[i] } else { &self.main[i] };
-            (c.image().to_string(), s(&c.spec, "/imagePullPolicy") == "Always")
+            let c = if init { &mut self.init[i] } else { &mut self.main[i] };
+            // Once per start attempt, so the check is made again for every
+            // (re)start of the container but not while its pull runs.
+            let always = s(&c.spec, "/imagePullPolicy") == "Always" && c.pull_checked != Some(c.attempts);
+            if always {
+                c.pull_checked = Some(c.attempts);
+            }
+            (c.image().to_string(), always)
         };
         let auth = super::pull_secrets::credentials_for(&image, self.pull_secrets().await);
         match self.agent.image_ready(&image, always, auth, &tx) {
@@ -834,6 +846,9 @@ impl<R: PodRuntime> Worker<R> {
                     "ErrImagePull"
                 };
                 c.state = State::Waiting { reason: reason.into(), message: Some(error) };
+                // The retry asks the registry again: a failed check must not
+                // leave the container running an image pulled earlier.
+                c.pull_checked = None;
                 self.pull_secrets = None;
                 self.wake_in(Duration::from_secs(10));
                 return false;
