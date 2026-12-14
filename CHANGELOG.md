@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.30
 
 - **`imagePullPolicy: Always` checks the registry again** (#64): once an
   image had been pulled, the node agent answered every later pod from the

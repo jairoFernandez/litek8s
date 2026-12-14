@@ -1,13 +1,21 @@
-# litek8s vs k3s on a small node — baseline
+# litek8s vs k3s on a small node
 
-> The `litek8s` and `rpc` phases below measured the legacy daemon (`litek8s serve`), removed in 0.2.0; the `kube`/`kube-crun` phases measure what ships.
+> **Current numbers: [Footprint of the 0.2.29 release](#footprint-of-the-0229-release-2026-12-13-x86_64kvm-in-ci) (2026-12-13)**, re-measured by CI on every published release.
+>
+> Sections are in the order they were run, oldest first, so this page opens on the
+> **2026-10-16** baseline: that one measured the legacy daemon (`litek8s serve`,
+> removed in 0.2.0) running containers on **Docker**, which is not what ships.
+> Of its 128 MiB, `litek8s serve` was 11 — the rest was dockerd (73) and containerd
+> (44). The same path on crun idles at 14 MiB:
+> [The Kubernetes path on crun](#the-kubernetes-path-on-crun-without-docker-2026-10-17) (2026-10-17).
+
+## Headline: the legacy daemon on Docker (2026-10-16)
 
 Baseline before replacing the Docker runtime (crun/litecontainer) and moving to a
-push-based resident agent. Raw data:
-[`results/2026-10-16-t4g-micro-shape/`](results/2026-10-16-t4g-micro-shape/)
+push-based resident agent. The `litek8s` and `rpc` phases below measured
+`litek8s serve`; the `kube`/`kube-crun` phases further down measure what ships.
+Raw data: [`results/2026-10-16-t4g-micro-shape/`](results/2026-10-16-t4g-micro-shape/)
 (`report.md` there is the full generated report).
-
-## Headline
 
 One fresh guest per system: Ubuntu 24.04 arm64, **2 vCPU, 1 GiB RAM, no swap**
 (the shape of an AWS t4g.micro). All three run the same `nginx:alpine` workload
