@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.32
+
+- **`litek8s ui` shows every node of a replicated control plane** (#80,
+  #81): the machine reports Home is drawn from
+  (`/litek8s/v1/{cpu,memory,disk}`) came from the answering server's own
+  machine and the agents connected to it, so behind a load balancer the
+  UI listed one node. A server now also asks the other servers for what
+  they measure, in node-name order whichever server answers; one that does
+  not answer is an error row for its node. `?node=<name>` reaches a node
+  connected to another server. Under HA a server's machine reports under
+  its member name.
+
 ## 0.2.31
 
 - **Metrics from every server of a replicated control plane** (#75, #76,
