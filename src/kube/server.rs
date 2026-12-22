@@ -1381,7 +1381,7 @@ async fn handle(state: Arc<ApiState>, mut req: Request<Incoming>, conn: &super::
         return match node.as_deref() {
             // Every node: one document per node, measured in parallel.
             Some("*") => json_response(StatusCode::OK, &Value::Array(machine_reports(&state, &what).await)),
-            Some(n) if n != super::agent::default_node_name() => match remote_machine_report(&state, n, &what).await {
+            Some(n) if n != machine_name(&state) => match machine_report(&state, n, &what).await {
                 Ok(v) => json_response(StatusCode::OK, &v),
                 Err(e) => ApiError::new(StatusCode::NOT_FOUND, "NotFound", &format!("{e:#}")).into_response(),
             },
@@ -1499,9 +1499,15 @@ pub const CPU_PATH: &str = "/litek8s/v1/cpu";
 /// logs, objects, ...), from a walk at most once a minute.
 pub const DISK_PATH: &str = "/litek8s/v1/disk";
 
+/// The node name this server's machine reports under: in HA the member's
+/// name, which is its node's.
+fn machine_name(state: &ApiState) -> String {
+    state.ha().map(|c| c.name.clone()).unwrap_or_else(super::agent::default_node_name)
+}
+
 /// This server's machine (`what`: cpu, memory or disk).
 async fn local_machine_report(state: &Arc<ApiState>, what: &str) -> Option<Value> {
-    let name = super::agent::default_node_name();
+    let name = machine_name(state);
     let v = match what {
         "disk" => {
             // A server that runs pods keeps them in its node agent's
@@ -1544,13 +1550,29 @@ async fn remote_machine_report(state: &Arc<ApiState>, node: &str, what: &str) ->
     Ok(serde_json::from_slice(&buf)?)
 }
 
-/// Every node's machine: this server's, then each agent's, in parallel. A
-/// node that fails is `{"node": name, "error": ...}`.
-async fn machine_reports(state: &Arc<ApiState>, what: &str) -> Vec<Value> {
-    let local = super::agent::default_node_name();
-    let others: Vec<String> = state.hub.nodes_with_feature(super::agent::protocol::MACHINE_FEATURE).into_iter().filter(|n| *n != local).collect();
+/// The internal path (under the HA prefix) where a server answers for the
+/// machines it measures, for the other servers of the cluster.
+pub const PEER_MACHINE_PATH: &str = "/machine";
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct MachineRequest {
+    /// cpu, memory or disk
+    pub what: String,
+    /// One node only.
+    pub node: Option<String>,
+}
+
+/// The machines this server measures: its own, then each agent connected
+/// to it, in parallel (only `node`, when given). A node that fails is
+/// `{"node": name, "error": ...}`.
+pub(crate) async fn own_machine_reports(state: &Arc<ApiState>, what: &str, node: Option<&str>) -> Vec<Value> {
+    let local = machine_name(state);
+    let wanted = |n: &str| node.is_none_or(|w| w == n);
+    let others: Vec<String> = state.hub.nodes_with_feature(super::agent::protocol::MACHINE_FEATURE).into_iter().filter(|n| *n != local && wanted(n)).collect();
     let (mine, theirs) = tokio::join!(
-        local_machine_report(state, what),
+        async {
+            if wanted(&local) { local_machine_report(state, what).await } else { None }
+        },
         futures_util::future::join_all(others.iter().map(|n| remote_machine_report(state, n, what))),
     );
     let mut out: Vec<Value> = mine.into_iter().collect();
@@ -1558,6 +1580,74 @@ async fn machine_reports(state: &Arc<ApiState>, what: &str) -> Vec<Value> {
         out.push(r.unwrap_or_else(|e| serde_json::json!({"node": n, "error": format!("{e:#}")})));
     }
     out
+}
+
+/// What the other servers of a replicated control plane measure: each
+/// keeps its own machine and the agents connected to it. A server that
+/// does not answer is an error for its node, unless one `node` is asked for.
+async fn peer_machine_reports(state: &Arc<ApiState>, what: &str, node: Option<&str>) -> Vec<Value> {
+    let Some(cluster) = state.ha() else { return Vec::new() };
+    let req = MachineRequest { what: what.to_string(), node: node.map(str::to_string) };
+    let Ok(payload) = serde_json::to_vec(&req) else { return Vec::new() };
+    let payload = Bytes::from(payload);
+    // A little longer than the server gives its own agents.
+    let timeout = Duration::from_secs(if what == "disk" { 32 } else { 4 });
+    let path = format!("{}{PEER_MACHINE_PATH}", super::ha::net::PREFIX);
+    let servers = cluster.peer_servers();
+    let answers = futures_util::future::join_all(servers.iter().map(|(_, addr)| cluster.peers.call(addr, Method::POST, &path, payload.clone(), timeout))).await;
+    let mut out = Vec::new();
+    for ((name, _), r) in servers.iter().zip(answers) {
+        let failed = match r {
+            Ok((StatusCode::OK, bytes)) => match serde_json::from_slice::<Vec<Value>>(&bytes) {
+                Ok(reports) => {
+                    out.extend(reports);
+                    continue;
+                }
+                Err(e) => format!("server {name} gave a bad answer: {e}"),
+            },
+            Ok((code, bytes)) => format!("server {name} answered {code}: {}", String::from_utf8_lossy(&bytes).chars().take(200).collect::<String>()),
+            Err(e) => format!("server {name} did not answer: {e:#}"),
+        };
+        if node.is_none() {
+            out.push(json!({"node": name, "error": failed}));
+        }
+    }
+    out
+}
+
+/// Every node's machine, by name: what this server measures and what the
+/// other servers do (HA). A node that fails is `{"node": name, "error": ...}`.
+async fn machine_reports(state: &Arc<ApiState>, what: &str) -> Vec<Value> {
+    let (mut out, theirs) = tokio::join!(own_machine_reports(state, what, None), peer_machine_reports(state, what, None));
+    for r in theirs {
+        // An agent that moved to another server: keep the report that worked.
+        match out.iter().position(|o| o["node"] == r["node"]) {
+            Some(i) if out[i].get("error").is_some() && r.get("error").is_none() => out[i] = r,
+            Some(_) => {}
+            None => out.push(r),
+        }
+    }
+    // The same order whichever server answers.
+    out.sort_by(|a, b| a["node"].as_str().cmp(&b["node"].as_str()));
+    out
+}
+
+/// One node's machine: from its agent when it is connected here, else from
+/// the server that measures it (HA).
+async fn machine_report(state: &Arc<ApiState>, node: &str, what: &str) -> Result<Value> {
+    let here = remote_machine_report(state, node, what).await;
+    if here.is_ok() || state.ha().is_none() {
+        return here;
+    }
+    let theirs = peer_machine_reports(state, what, Some(node)).await;
+    let mut found = theirs.into_iter().filter(|r| r["node"] == node);
+    match found.next() {
+        Some(r) => match r.get("error").and_then(|e| e.as_str()) {
+            Some(e) => anyhow::bail!("{e}"),
+            None => Ok(r),
+        },
+        None => here,
+    }
 }
 
 /// Stream an uploaded image archive to disk (it can be far larger than an

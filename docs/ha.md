@@ -162,6 +162,9 @@ lease endpoint reconciler does).
   it; queries (`/prometheus`, `metrics.k8s.io`, alert rules) fan out to the
   other servers and merge their series, and only the leader evaluates
   alerts (see [observability.md](observability.md#with-several-api-servers)).
+  The machine reports `litek8s ui` shows on Home (`/litek8s/v1/{cpu,memory,disk}`)
+  ask the other servers the same way; a server that does not answer is an
+  error row for its node.
 - **Transport.** Servers talk HTTPS pinned to the cluster CA and
   authenticated with the join secret (the token): Raft (RPCs, proposals,
   read indexes) on a listener of its own, the API port + 1 by default

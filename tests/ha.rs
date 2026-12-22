@@ -655,6 +655,28 @@ async fn lone_server_elects_itself_with_slow_vote_saves() {
 /// any server reads every server's store, and object state, which every
 /// server collects, counts once. Alerts come from the leader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn machine_reports_cover_every_server() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let servers_ = cluster(root.path()).await;
+    let nodes = |v: &Value| -> Vec<String> {
+        v.as_array().into_iter().flatten().filter(|r| r.get("error").is_none()).filter_map(|r| r["node"].as_str().map(str::to_string)).collect::<Vec<_>>()
+    };
+    for s in &servers_ {
+        for what in ["memory", "cpu", "disk"] {
+            let (code, v) = http(&s.addr, "GET", &format!("/litek8s/v1/{what}?node=*"), None, T).await.unwrap();
+            assert_eq!(code, 200, "{v}");
+            assert_eq!(nodes(&v), ["s1", "s2", "s3"], "{what} on {}: {v}", s.name);
+        }
+        // One node measured by another server.
+        let other = servers_.iter().find(|o| o.name != s.name).unwrap();
+        let (code, v) = http(&s.addr, "GET", &format!("/litek8s/v1/memory?node={}", other.name), None, T).await.unwrap();
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["node"], other.name.as_str(), "on {}: {v}", s.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn metrics_queries_read_every_server() {
     let _serial = SERIAL.lock().await;
     let root = tempfile::tempdir().unwrap();
