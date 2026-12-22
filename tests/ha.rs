@@ -660,9 +660,7 @@ async fn machine_reports_cover_every_server() {
     let root = tempfile::tempdir().unwrap();
     let servers_ = cluster(root.path()).await;
     let nodes = |v: &Value| -> Vec<String> {
-        let mut out: Vec<String> = v.as_array().into_iter().flatten().filter(|r| r.get("error").is_none()).filter_map(|r| r["node"].as_str().map(str::to_string)).collect();
-        out.sort();
-        out
+        v.as_array().into_iter().flatten().filter(|r| r.get("error").is_none()).filter_map(|r| r["node"].as_str().map(str::to_string)).collect::<Vec<_>>()
     };
     for s in &servers_ {
         for what in ["memory", "cpu", "disk"] {

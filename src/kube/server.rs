@@ -1615,8 +1615,8 @@ async fn peer_machine_reports(state: &Arc<ApiState>, what: &str, node: Option<&s
     out
 }
 
-/// Every node's machine: what this server measures, then what the other
-/// servers do (HA). A node that fails is `{"node": name, "error": ...}`.
+/// Every node's machine, by name: what this server measures and what the
+/// other servers do (HA). A node that fails is `{"node": name, "error": ...}`.
 async fn machine_reports(state: &Arc<ApiState>, what: &str) -> Vec<Value> {
     let (mut out, theirs) = tokio::join!(own_machine_reports(state, what, None), peer_machine_reports(state, what, None));
     for r in theirs {
@@ -1627,6 +1627,8 @@ async fn machine_reports(state: &Arc<ApiState>, what: &str) -> Vec<Value> {
             None => out.push(r),
         }
     }
+    // The same order whichever server answers.
+    out.sort_by(|a, b| a["node"].as_str().cmp(&b["node"].as_str()));
     out
 }
 
