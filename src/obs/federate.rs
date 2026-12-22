@@ -24,7 +24,8 @@ pub const SELECT_PATH: &str = "/obs/select";
 
 const KUBE_STATE_JOB: &str = "kube-state-metrics";
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a server that did not answer is left out of queries.
+/// How long a server that did not answer is left out of queries, and how
+/// often a server that keeps failing is logged.
 const BACKOFF: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,21 +72,31 @@ pub fn select_local(db: &Db, req: &SelectRequest) -> Result<SelectAnswer> {
     Ok(SelectAnswer { res, series: series.into_iter().map(|s| (s.labels, s.samples.into_iter().map(|(t, v)| (t, v.to_bits())).collect())).collect() })
 }
 
-/// The servers that did not answer lately, and when.
+/// The servers that failed lately: when, and whether they did not answer
+/// at all. Only those are left out, so queries do not wait for them; one
+/// that answers with an error (its store not open yet, while it starts)
+/// answers fast and is asked again.
 #[derive(Default)]
-pub struct Backoff(Mutex<HashMap<String, Instant>>);
+pub struct Backoff(Mutex<HashMap<String, (Instant, bool)>>);
 
 impl Backoff {
     fn skip(&self, addr: &str) -> bool {
-        self.0.lock().unwrap().get(addr).is_some_and(|t| t.elapsed() < BACKOFF)
+        self.0.lock().unwrap().get(addr).is_some_and(|(t, unreachable)| *unreachable && t.elapsed() < BACKOFF)
     }
 
-    fn failed(&self, addr: &str, e: impl std::fmt::Display) {
+    fn failed(&self, addr: &str, unreachable: bool, e: impl std::fmt::Display) {
         let mut m = self.0.lock().unwrap();
-        if m.get(addr).is_none_or(|t| t.elapsed() >= BACKOFF) {
-            eprintln!("obs: metrics of the server at {addr} left out for {}s: {e}", BACKOFF.as_secs());
+        let logged = m.get(addr).is_some_and(|(t, _)| t.elapsed() < BACKOFF);
+        if !logged {
+            if unreachable {
+                eprintln!("obs: metrics of the server at {addr} left out for {}s: {e}", BACKOFF.as_secs());
+            } else {
+                eprintln!("obs: the server at {addr} cannot give its metrics: {e}");
+            }
         }
-        m.insert(addr.to_string(), Instant::now());
+        if unreachable || !logged {
+            m.insert(addr.to_string(), (Instant::now(), unreachable));
+        }
     }
 
     fn answered(&self, addr: &str) {
@@ -131,10 +142,10 @@ impl Federated<'_> {
                         self.backoff.answered(&addr);
                         out.push(a);
                     }
-                    Err(e) => self.backoff.failed(&addr, format!("bad answer: {e}")),
+                    Err(e) => self.backoff.failed(&addr, false, format!("bad answer: {e}")),
                 },
-                Ok((code, bytes)) => self.backoff.failed(&addr, format!("{code}: {}", String::from_utf8_lossy(&bytes).chars().take(200).collect::<String>())),
-                Err(e) => self.backoff.failed(&addr, format!("{e:#}")),
+                Ok((code, bytes)) => self.backoff.failed(&addr, false, format!("{code}: {}", String::from_utf8_lossy(&bytes).chars().take(200).collect::<String>())),
+                Err(e) => self.backoff.failed(&addr, true, format!("{e:#}")),
             }
         }
         out
@@ -205,6 +216,17 @@ mod tests {
         let (labels, samples) = &answer.series[0];
         assert!(labels.contains(&("node".into(), "n2".into())));
         assert_eq!(samples.last().unwrap().1, STALE_NAN);
+    }
+
+    #[test]
+    fn only_servers_that_do_not_answer_are_left_out() {
+        let b = Backoff::default();
+        b.failed("starting:6443", false, "404 Not Found");
+        assert!(!b.skip("starting:6443"), "an error answer is fast: ask again");
+        b.failed("down:6443", true, "timed out");
+        assert!(b.skip("down:6443"));
+        b.answered("down:6443");
+        assert!(!b.skip("down:6443"));
     }
 
     #[test]

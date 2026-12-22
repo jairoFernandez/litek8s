@@ -369,7 +369,8 @@ the other servers for the series that match
 cluster secret) and merges them with its own. Object state
 (`job="kube-state-metrics"`) is the same on every server and is taken
 from the local store only. A server that does not answer within 5 s is
-left out of queries for 15 s, with one line in the log.
+left out of queries for 15 s, with one line in the log; one that answers
+with an error (its store not open yet, while it starts) is asked again.
 
 Only the leader evaluates alert rules, sends notifications and writes
 `ALERTS`; the other servers forward `/litek8s/v1/alerts` and
