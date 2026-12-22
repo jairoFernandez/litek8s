@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.31
+
+- **Metrics from every server of a replicated control plane** (#75, #76,
+  #77): each API server stores the samples of the node agents connected to
+  it, and queries read only that store, so `litek8s top`, `kubectl top`,
+  PromQL and alert rules saw one node per server, depending on which one
+  answered. A query now asks the other servers for the matching series and
+  merges them with its own; object state, which every server collects from
+  the replicated store, counts once. A server that does not answer within
+  5 s is left out of queries for 15 s; one that answers with an error (its
+  store not open yet, while it starts) is asked again. Under HA a server's
+  own metrics carry its name as `instance`.
+- **Alerts are evaluated by the leader only** (#76): every server evaluated
+  the rules and could send the same notification more than once. Now only
+  the leader evaluates, notifies and writes `ALERTS`; the others forward
+  `/litek8s/v1/alerts` and `/prometheus/api/v1/{rules,alerts}` to it.
+
 ## 0.2.30
 
 - **`imagePullPolicy: Always` checks the registry again** (#64): once an
