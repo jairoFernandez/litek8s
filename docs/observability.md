@@ -359,14 +359,22 @@ otherwise (see [ui.md](ui.md#light-on-the-machine)).
 
 ## With several API servers
 
-The store, its directory (`<data dir>/obs`) and the collectors are a
-module of their own (`src/obs`), apart from the object store, so they can
-follow the control plane's leader once the API server is replicated: the
-object-state collector, alert evaluation and notifications must run on
-one server only (they read the store and write `Silence` deletions), and
-node agents' samples must reach that server (a follower would forward the
-`Metrics` messages of the agents connected to it). Today every API server
-runs them for the agents connected to it.
+Every API server keeps its own store (`<data dir>/obs`): the samples of
+the node agents connected to it, its own metrics (`instance` is the
+server's name) and the object state it collects from the replicated store.
+Queries read all of them: a server answering `/prometheus`, the
+`metrics.k8s.io` API (`kubectl top`, `litek8s top`) or an alert rule asks
+the other servers for the series that match
+(`POST /apis/server.litek8s.dev/v1/obs/select`, authenticated with the
+cluster secret) and merges them with its own. Object state
+(`job="kube-state-metrics"`) is the same on every server and is taken
+from the local store only. A server that does not answer within 5 s is
+left out of queries for 15 s, with one line in the log.
+
+Only the leader evaluates alert rules, sends notifications and writes
+`ALERTS`; the other servers forward `/litek8s/v1/alerts` and
+`/prometheus/api/v1/{rules,alerts}` to it. `series`, `labels` and label
+values (Grafana's variable queries) still answer from the local store.
 
 ## Limits
 

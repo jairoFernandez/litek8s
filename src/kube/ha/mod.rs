@@ -537,6 +537,12 @@ impl Cluster {
         membership.nodes().find(|(_, n)| n.name == name).map(|(_, n)| n.addr.clone())
     }
 
+    /// The addresses of the other servers of the membership.
+    pub fn peer_addrs(&self) -> Vec<String> {
+        let metrics = self.raft.metrics().borrow().clone();
+        metrics.membership_config.membership().nodes().filter(|(id, _)| **id != self.id).map(|(_, n)| n.addr.clone()).collect()
+    }
+
     pub fn last_applied(&self) -> u64 {
         self.raft.metrics().borrow().last_applied.map(|l| l.index).unwrap_or(0)
     }
@@ -815,7 +821,7 @@ impl Replicator for Cluster {
 /// Inside a runtime the future runs as a task of it, so a runtime that
 /// shuts down meanwhile cancels it (`None`): polled from this thread
 /// instead, its timers would panic once the runtime's timer is gone.
-fn wait_for<F>(f: F) -> Option<F::Output>
+pub(crate) fn wait_for<F>(f: F) -> Option<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
@@ -1039,6 +1045,22 @@ pub async fn serve(state: &Arc<ApiState>, mut req: Request<Incoming>) -> Respons
             json_reply(StatusCode::OK, &cluster.status())
         }
         (Method::POST, "/status") => json_reply(StatusCode::OK, &cluster.status()),
+        (Method::POST, crate::obs::federate::SELECT_PATH) => {
+            let Some(obs) = state.obs.get().cloned() else { return error(StatusCode::NOT_FOUND, "observability is off on this server") };
+            let bytes = match read_body(body, 1 << 20).await {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let req: crate::obs::federate::SelectRequest = match parse(&bytes) {
+                Ok(r) => r,
+                Err(r) => return r,
+            };
+            match tokio::task::spawn_blocking(move || crate::obs::federate::select_local(&obs.db, &req)).await {
+                Ok(Ok(answer)) => json_reply(StatusCode::OK, &answer),
+                Ok(Err(e)) => error(StatusCode::BAD_REQUEST, format!("{e:#}")),
+                Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
         (Method::POST, "/tunnel") => {
             let query: std::collections::HashMap<String, String> = parts
                 .uri

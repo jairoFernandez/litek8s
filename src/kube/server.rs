@@ -1418,6 +1418,16 @@ async fn handle(state: Arc<ApiState>, mut req: Request<Incoming>, conn: &super::
         upgrade: std::sync::Mutex::new(upgrade),
         user,
     };
+    // Only the leader evaluates alerts: the others ask it.
+    if crate::obs::api::leader_only(&path)
+        && req.header(super::ha::net::FORWARDED_HEADER).is_empty()
+        && let Some(addr) = state.ha().and_then(|c| c.leader_addr())
+    {
+        match state.forward_to(&addr, &req, None, false).await {
+            Ok(resp) => return resp,
+            Err((e, _)) => eprintln!("apiserver: cannot ask the leader for alerts, answering with this server's: {}", e.message),
+        }
+    }
     if let Some(resp) = crate::obs::api::route(&state, &req.method, &path, &req.raw_query, &req.body, &req.content_type).await {
         return resp;
     }
@@ -2209,7 +2219,7 @@ impl ApiState {
             }
         };
         let (kind, items): (&str, Vec<Value>) = if plural == "nodes" {
-            let usage = rm::nodes(&obs.db, now, interval);
+            let usage = rm::nodes(&obs.source(), now, interval);
             let items = objects("nodes", None)
                 .iter()
                 .filter(|n| labels.matches(n))
@@ -2218,7 +2228,7 @@ impl ApiState {
                 .collect();
             ("NodeMetrics", items)
         } else {
-            let usage = rm::containers(&obs.db, now, interval, ns);
+            let usage = rm::containers(&obs.source(), now, interval, ns);
             let items = objects("pods", ns)
                 .iter()
                 .filter(|p| labels.matches(p))

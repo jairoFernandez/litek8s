@@ -158,6 +158,10 @@ lease endpoint reconciler does).
   are relayed to the server the pod's node is connected to (the node's Lease
   names it); webhooks and aggregated API servers on such nodes are reached
   through a server-to-server tunnel to that node's agent connection.
+- **Metrics.** Each server stores the samples of the agents connected to
+  it; queries (`/prometheus`, `metrics.k8s.io`, alert rules) fan out to the
+  other servers and merge their series, and only the leader evaluates
+  alerts (see [observability.md](observability.md#with-several-api-servers)).
 - **Transport.** Servers talk HTTPS pinned to the cluster CA and
   authenticated with the join secret (the token): Raft (RPCs, proposals,
   read indexes) on a listener of its own, the API port + 1 by default

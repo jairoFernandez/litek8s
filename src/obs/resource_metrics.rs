@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use super::tsdb::{Db, Labels, MatchOp, Matcher, is_stale};
+use super::promql::eval::Source;
+use super::tsdb::{Labels, MatchOp, Matcher, is_stale};
 use crate::kube::registry::ResourceType;
 
 pub const GROUP: &str = "metrics.k8s.io";
@@ -99,11 +100,11 @@ const FRESH_INTERVALS: i64 = 3;
 /// The last two live samples of each series named `name` (plus `extra`
 /// matchers): `(labels, (t1, v1), (t2, v2))`, or one sample twice when
 /// that is all there is.
-fn last_two(db: &Db, name: &str, extra: Vec<Matcher>, now: i64, interval: i64) -> Vec<(Labels, (i64, f64), (i64, f64))> {
+fn last_two(db: &dyn Source, name: &str, extra: Vec<Matcher>, now: i64, interval: i64) -> Vec<(Labels, (i64, f64), (i64, f64))> {
     let mut m = vec![Matcher::eq("__name__", name)];
     m.extend(extra);
     let mint = now - (FRESH_INTERVALS + 2) * interval;
-    let Ok(series) = db.select(&m, mint, now, 1) else { return Vec::new() };
+    let Ok((series, _)) = db.fetch(&m, mint, now, 1) else { return Vec::new() };
     series
         .into_iter()
         .filter_map(|s| {
@@ -126,7 +127,7 @@ fn rate(a: (i64, f64), b: (i64, f64)) -> Option<f64> {
 /// Usage of every container with current samples, by (namespace, pod),
 /// containers by name. A container needs two CPU samples (as with
 /// metrics-server, a pod shows up one interval after it started).
-pub fn containers(db: &Db, now: i64, interval_ms: i64, namespace: Option<&str>) -> BTreeMap<(String, String), BTreeMap<String, Usage>> {
+pub fn containers(db: &dyn Source, now: i64, interval_ms: i64, namespace: Option<&str>) -> BTreeMap<(String, String), BTreeMap<String, Usage>> {
     let extra = || {
         let mut m = vec![Matcher::new("container", MatchOp::Ne, "").expect("matcher"), Matcher::new("container", MatchOp::Ne, "POD").expect("matcher")];
         if let Some(ns) = namespace {
@@ -151,7 +152,7 @@ pub fn containers(db: &Db, now: i64, interval_ms: i64, namespace: Option<&str>) 
 const IDLE_MODES: [&str; 3] = ["idle", "iowait", "steal"];
 
 /// Usage of every node with current samples.
-pub fn nodes(db: &Db, now: i64, interval_ms: i64) -> BTreeMap<String, Usage> {
+pub fn nodes(db: &dyn Source, now: i64, interval_ms: i64) -> BTreeMap<String, Usage> {
     let mut out: BTreeMap<String, Usage> = BTreeMap::new();
     // What agents report as the kubelet does (its own cgroup in a dev cell).
     let memory: HashMap<String, f64> =
@@ -279,7 +280,7 @@ pub fn table(kind: &str, items: &[Value]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::obs::tsdb;
+    use crate::obs::tsdb::{self, Db};
 
     fn l(pairs: &[(&str, &str)]) -> Labels {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

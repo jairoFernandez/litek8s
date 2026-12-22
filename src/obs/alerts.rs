@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::notify::{Note, Target};
 use super::promql::{self, Value as QValue};
-use super::tsdb::Db;
+use super::promql::eval::Source;
 use crate::kube::store::Store;
 
 pub const GROUP: &str = "observability.litek8s.dev";
@@ -442,7 +442,7 @@ impl Alerts {
 
     /// Evaluate every rule at `now`; returns the silences to delete (acks
     /// whose alert resolved).
-    pub fn evaluate(&self, db: &Db, rules: Vec<Rule>, silences: &[Silence], now: i64) -> Vec<String> {
+    pub fn evaluate(&self, db: &dyn Source, rules: Vec<Rule>, silences: &[Silence], now: i64) -> Vec<String> {
         let mut seen: BTreeMap<String, (BTreeMap<String, String>, BTreeMap<String, String>, f64, i64)> = BTreeMap::new();
         let mut errors = BTreeMap::new();
         for r in &rules {
@@ -604,7 +604,7 @@ impl Alerts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::obs::tsdb::{Config, Labels};
+    use crate::obs::tsdb::{Config, Db, Labels};
 
     fn db(dir: &Path) -> Db {
         Db::open(Config { dir: Some(dir.to_path_buf()), ..Config::default() }).unwrap()
