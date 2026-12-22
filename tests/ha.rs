@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use litek8s::kube::ha::lincheck::{self, http};
 use litek8s::kube::{ApiServerConfig, serve};
+use litek8s::obs::server::ObsConfig;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -28,6 +29,10 @@ impl Server {
     }
 
     fn start_with(name: &str, dir: &Path, port: u16, raft_port: u16, init: bool, join: Option<(&str, &str)>) -> Self {
+        Self::launch(name, dir, port, raft_port, init, join, None)
+    }
+
+    fn launch(name: &str, dir: &Path, port: u16, raft_port: u16, init: bool, join: Option<(&str, &str)>, obs: Option<ObsConfig>) -> Self {
         // A killed server's sockets close as its runtimes wind down in the
         // background: its Raft listener goes only once the main runtime's
         // workers have dropped the task that owns the Raft runtime, and that
@@ -75,7 +80,7 @@ impl Server {
             disk_root: None,
             node_port_offset: 0,
             docker: None,
-            obs: None,
+            obs,
             prometheus_listen: None,
             cluster_init: init,
             join_server: join.map(|(u, _)| u.to_string()),
@@ -194,18 +199,22 @@ async fn leader_name(addr: &str) -> Option<String> {
 
 /// Three servers: s1 starts the cluster, s2 and s3 join it.
 async fn cluster(root: &Path) -> Vec<Server> {
+    cluster_with(root, None).await
+}
+
+async fn cluster_with(root: &Path, obs: Option<ObsConfig>) -> Vec<Server> {
     // SAFETY: set before the servers start; they only read it.
     unsafe {
         std::env::set_var("LITEK8S_HA_NO_EXIT", "1");
         // Loopback and a local disk: the fast timers (elections in ~2 s).
         std::env::set_var("LITEK8S_RAFT_HEARTBEAT_MS", "100");
     }
-    let s1 = Server::start("s1", &root.join("s1"), 0, true, None);
+    let s1 = Server::launch("s1", &root.join("s1"), 0, 0, true, None, obs.clone());
     eventually("s1 ready", ELECTION, || async { matches!(http(&s1.addr, "GET", "/api/v1/namespaces/default", None, T).await, Ok((200, _))) }).await;
     let token = std::fs::read_to_string(root.join("s1/join-token")).unwrap();
     let url = format!("https://{}", s1.addr);
-    let s2 = Server::start("s2", &root.join("s2"), 0, false, Some((&url, &token)));
-    let s3 = Server::start("s3", &root.join("s3"), 0, false, Some((&url, &token)));
+    let s2 = Server::launch("s2", &root.join("s2"), 0, 0, false, Some((&url, &token)), obs.clone());
+    let s3 = Server::launch("s3", &root.join("s3"), 0, 0, false, Some((&url, &token)), obs);
     let all = vec![s1, s2, s3];
     eventually("three voters", Duration::from_secs(30), || async {
         servers(&all[0].addr).await.is_some_and(|v| v["servers"].as_array().is_some_and(|s| s.iter().filter(|s| s["voter"] == true).count() == 3))
@@ -640,4 +649,40 @@ async fn lone_server_elects_itself_with_slow_vote_saves() {
     unsafe { std::env::remove_var("LITEK8S_HA_SLOW_VOTE_MS") };
     assert!(elected, "a lone server with 400 ms vote saves did not elect itself in 15 s");
     eprintln!("elected and serving after {:?}", started.elapsed());
+}
+
+/// Each server stores the samples of what is connected to it; a query on
+/// any server reads every server's store, and object state, which every
+/// server collects, counts once. Alerts come from the leader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn metrics_queries_read_every_server() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let obs = ObsConfig {
+        tiers: litek8s::obs::tsdb::parse_tiers("1s:1h").unwrap(),
+        interval: Duration::from_secs(1),
+        eval_interval: Duration::from_secs(1),
+        ..ObsConfig::default()
+    };
+    let servers_ = cluster_with(root.path(), Some(obs)).await;
+    let query = |q: &str| format!("/prometheus/api/v1/query?query={}", q.replace('{', "%7B").replace('}', "%7D").replace('"', "%22").replace('=', "%3D").replace(' ', "%20"));
+    let instances = |v: &Value| -> Vec<String> {
+        let mut out: Vec<String> = v["data"]["result"].as_array().into_iter().flatten().filter_map(|r| r["metric"]["instance"].as_str().map(str::to_string)).collect();
+        out.sort();
+        out
+    };
+    for s in &servers_ {
+        eventually(&format!("{} reads the metrics of every server", s.name), T, || async {
+            matches!(http(&s.addr, "GET", &query("up{job=\"apiserver\"}"), None, T).await, Ok((200, v)) if instances(&v) == ["s1", "s2", "s3"])
+        })
+        .await;
+        let (code, v) = http(&s.addr, "GET", &query("count(kube_namespace_status_phase{namespace=\"default\", phase=\"Active\"})"), None, T).await.unwrap();
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["data"]["result"][0]["value"][1], "1", "on {}: {v}", s.name);
+        // Only the leader evaluates the rules: the others ask it.
+        eventually(&format!("{} answers with the leader's alerts", s.name), T, || async {
+            matches!(http(&s.addr, "GET", "/litek8s/v1/alerts", None, T).await, Ok((200, v)) if v["rules"].as_u64().is_some_and(|n| n > 0))
+        })
+        .await;
+    }
 }

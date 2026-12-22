@@ -17,6 +17,7 @@ use hyper::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::logs::{LogLine, LogQuery};
+use super::promql::eval::Source;
 use super::promql::{self, Value as QValue, format_value};
 use super::server::Obs;
 use super::tsdb::{self, Labels, Matcher};
@@ -143,7 +144,7 @@ pub fn prometheus(obs: &Obs, method: &Method, path: &str, p: &Params) -> Respons
                 Ok(t) => t,
                 Err(e) => return error(StatusCode::BAD_REQUEST, "bad_data", e),
             };
-            match promql::instant(&obs.db, q, t) {
+            match promql::instant(&obs.source(), q, t) {
                 Ok(QValue::Scalar(v)) => success(json!({"resultType": "scalar", "result": [ts(t), format_value(v)]})),
                 Ok(QValue::Str(s)) => success(json!({"resultType": "string", "result": [ts(t), s]})),
                 Ok(QValue::Vector(v)) => success(json!({
@@ -167,7 +168,7 @@ pub fn prometheus(obs: &Obs, method: &Method, path: &str, p: &Params) -> Respons
                 Ok(s) => s,
                 Err(e) => return error(StatusCode::BAD_REQUEST, "bad_data", format!("invalid parameter \"step\": {e}")),
             };
-            match promql::range(&obs.db, q, start, end, step) {
+            match promql::range(&obs.source(), q, start, end, step) {
                 Ok(series) => success(json!({
                     "resultType": "matrix",
                     "result": series
@@ -248,8 +249,9 @@ pub fn prometheus(obs: &Obs, method: &Method, path: &str, p: &Params) -> Respons
                 Err(e) => return error(StatusCode::BAD_REQUEST, "bad_data", e),
             };
             let mut out = String::new();
+            let src = obs.source();
             for m in &sel {
-                let Ok(series) = obs.db.select(m, now - promql::eval::LOOKBACK_MS, now, 1) else { continue };
+                let Ok((series, _)) = src.fetch(m, now - promql::eval::LOOKBACK_MS, now, 1) else { continue };
                 for s in series {
                     if let Some((t, v)) = s.samples.last().copied().filter(|(_, v)| !tsdb::is_stale(*v)) {
                         super::expo::write_sample(&mut out, &s.labels, v, Some(t));
@@ -450,6 +452,12 @@ pub async fn serve_prometheus(obs: Arc<Obs>, listener: tokio::net::TcpListener) 
             let _ = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service).await;
         });
     }
+}
+
+/// Paths answered from the alerts' state, which only the leader of a
+/// replicated control plane keeps current.
+pub fn leader_only(path: &str) -> bool {
+    matches!(path.trim_end_matches('/'), "/litek8s/v1/alerts" | "/prometheus/api/v1/rules" | "/prometheus/api/v1/alerts")
 }
 
 /// Requests the API server routes here (`None`: not ours).
