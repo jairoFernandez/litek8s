@@ -539,8 +539,13 @@ impl Cluster {
 
     /// The addresses of the other servers of the membership.
     pub fn peer_addrs(&self) -> Vec<String> {
+        self.peer_servers().into_iter().map(|(_, addr)| addr).collect()
+    }
+
+    /// The other servers of the membership: (name, address).
+    pub fn peer_servers(&self) -> Vec<(String, String)> {
         let metrics = self.raft.metrics().borrow().clone();
-        metrics.membership_config.membership().nodes().filter(|(id, _)| **id != self.id).map(|(_, n)| n.addr.clone()).collect()
+        metrics.membership_config.membership().nodes().filter(|(id, _)| **id != self.id).map(|(_, n)| (n.name.clone(), n.addr.clone())).collect()
     }
 
     pub fn last_applied(&self) -> u64 {
@@ -1060,6 +1065,20 @@ pub async fn serve(state: &Arc<ApiState>, mut req: Request<Incoming>) -> Respons
                 Ok(Err(e)) => error(StatusCode::BAD_REQUEST, format!("{e:#}")),
                 Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             }
+        }
+        (Method::POST, crate::kube::server::PEER_MACHINE_PATH) => {
+            let bytes = match read_body(body, 1 << 16).await {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let req: crate::kube::server::MachineRequest = match parse(&bytes) {
+                Ok(r) => r,
+                Err(r) => return r,
+            };
+            if !matches!(req.what.as_str(), "cpu" | "memory" | "disk") {
+                return error(StatusCode::BAD_REQUEST, format!("unknown machine report {:?}", req.what));
+            }
+            json_reply(StatusCode::OK, &crate::kube::server::own_machine_reports(state, &req.what, req.node.as_deref()).await)
         }
         (Method::POST, "/tunnel") => {
             let query: std::collections::HashMap<String, String> = parts
