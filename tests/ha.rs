@@ -651,6 +651,50 @@ async fn lone_server_elects_itself_with_slow_vote_saves() {
     eprintln!("elected and serving after {:?}", started.elapsed());
 }
 
+/// CPU time this process has used, all threads.
+fn cpu_time() -> Duration {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: getrusage only writes the struct it is given.
+    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);
+    let tv = |t: libc::timeval| Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64);
+    tv(usage.ru_utime) + tv(usage.ru_stime)
+}
+
+/// A server left alone (the other two gone) waits for a leader that does
+/// not come without spinning: a write and a read through it used to keep a
+/// core busy until their deadlines, and lease renewals kept it busy for as
+/// long as it stayed alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lone_server_waits_for_a_leader_without_spinning() {
+    let _serial = SERIAL.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let mut servers_ = cluster(root.path()).await;
+    let leader = leader_name(&servers_[0].addr).await;
+    let i = servers_.iter().position(|s| Some(&s.name) != leader.as_ref()).unwrap();
+    let alone = servers_.remove(i);
+    for s in &mut servers_ {
+        s.kill();
+    }
+    let write = tokio::spawn({
+        let addr = alone.addr.clone();
+        async move { http(&addr, "POST", "/api/v1/namespaces/default/configmaps", Some(&cm("lonely", json!({}))), Duration::from_secs(30)).await }
+    });
+    let read = tokio::spawn({
+        let addr = alone.addr.clone();
+        async move { http(&addr, "GET", "/api/v1/namespaces/default/configmaps", None, Duration::from_secs(30)).await }
+    });
+    // The killed servers' runtimes wind down meanwhile.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (cpu, wall) = (cpu_time(), Instant::now());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (cpu, wall) = (cpu_time() - cpu, wall.elapsed());
+    assert!(cpu < wall / 4, "{} alone used {cpu:?} of CPU in {wall:?}", alone.name);
+    for (what, r) in [("write", write.await.unwrap()), ("read", read.await.unwrap())] {
+        let (code, v) = r.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(code >= 500, "{what} without a leader answered {code}: {v}");
+    }
+}
+
 /// Each server stores the samples of what is connected to it; a query on
 /// any server reads every server's store, and object state, which every
 /// server collects, counts once. Alerts come from the leader.
