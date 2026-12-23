@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.33
+
+- **A server without a leader no longer spins a core** (#83, #84): the
+  loops that wait for a leader (a write, a linearizable read, a write
+  forwarded to the leader) waited on Raft's metrics channel through a
+  receiver cloned from one openraft never marks as seen, so each wait
+  returned at once. A server cut off from the others (its peers down, no
+  quorum) kept one core at 100% for as long as it stayed alone. It now
+  waits for Raft's state to change, or 200-300 ms, before trying again.
+
 ## 0.2.32
 
 - **`litek8s ui` shows every node of a replicated control plane** (#80,
