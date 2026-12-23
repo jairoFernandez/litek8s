@@ -1,13 +1,12 @@
 ---
 title: "Una MacBook Pro de 2012 como servidor: Proxmox y un cluster HA de litek8s"
 description: "Una MacBook de 2012 con Proxmox, tres VMs de 1 GB y un cluster litek8s con Raft. Lo que funcionó, lo que no y lo que nos enseñó un CPU Ivy Bridge."
-date: 2026-12-23
+date: 2026-12-23T10:00:00Z
 lang: es
 translation: a-2012-macbook-as-a-server
 series: homelab
 tags: [home lab, proxmox, alta disponibilidad, raft]
 docs: [clusters, ha, ui]
-draft: true
 ---
 
 La máquina era una MacBook Pro de 13" de mediados de 2012 con macOS

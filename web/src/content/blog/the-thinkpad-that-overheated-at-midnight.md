@@ -1,12 +1,11 @@
 ---
 title: "The ThinkPad that overheated at midnight: a Raft server with no leader and a wait that did not wait"
 description: "At 00:34 an 85 °C alert came in. A litek8s server left without a leader spun a core at 100% on a 200 ms wait that returned at once."
-date: 2026-12-23
+date: 2026-12-23T13:00:00Z
 tags: [homelab, ha, raft, debugging, rust, tokio]
 docs: [ha, multi-node]
 translation: es/la-thinkpad-que-se-calento-a-medianoche
 series: homelab
-draft: true
 ---
 
 At 00:34 the phone buzzed. A Telegram message from the home lab:
@@ -209,7 +208,8 @@ Three minutes in the isolation undid itself, lk3 found the leader and went
 back to serving without a restart.
 
 Issue [#83](https://github.com/jairoFernandez/litek8s/issues/83), fix in
-[#84](https://github.com/jairoFernandez/litek8s/pull/84).
+[#84](https://github.com/jairoFernandez/litek8s/pull/84), released in
+[0.2.33](https://github.com/jairoFernandez/litek8s/releases/tag/v0.2.33).
 
 ## What a litek8s server does without a leader
 

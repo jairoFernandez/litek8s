@@ -1,13 +1,12 @@
 ---
 title: "La ThinkPad que se calentó a medianoche: un servidor de Raft sin líder y una espera que no esperaba"
 description: "A las 00:34 llegó una alerta de 85 °C. Un servidor de litek8s se quedó sin líder y giraba a 100% de CPU por una espera de 200 ms que volvía al instante."
-date: 2026-12-23
+date: 2026-12-23T13:00:00Z
 tags: [homelab, ha, raft, depuración, rust, tokio]
 docs: [ha, multi-node]
 lang: es
 translation: the-thinkpad-that-overheated-at-midnight
 series: homelab
-draft: true
 ---
 
 A las 00:34 sonó el teléfono. Un mensaje de Telegram del homelab:
@@ -211,7 +210,8 @@ A los tres minutos se deshizo el aislamiento, lk3 encontró al líder y
 volvió a servir sin reiniciar nada.
 
 Issue [#83](https://github.com/jairoFernandez/litek8s/issues/83), arreglo
-en [#84](https://github.com/jairoFernandez/litek8s/pull/84).
+en [#84](https://github.com/jairoFernandez/litek8s/pull/84), publicado en la
+[0.2.33](https://github.com/jairoFernandez/litek8s/releases/tag/v0.2.33).
 
 ## Qué hace un servidor de litek8s sin líder
 

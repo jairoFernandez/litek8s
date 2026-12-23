@@ -1,13 +1,12 @@
 ---
 title: "Tres servidores, una respuesta: lo que un homelab le enseñó a litek8s"
 description: "Una VM al 89% de memoria que usaba 270 MB y dos bugs de HA que un solo servidor no muestra: top y la UI veían un nodo de tres. Dos releases en un día."
-date: 2026-12-23
+date: 2026-12-23T12:00:00Z
 tags: [homelab, ha, proxmox, observabilidad, ui]
 docs: [ha, observability, ui, clusters]
 lang: es
 translation: what-a-home-lab-taught-litek8s
 series: homelab
-draft: true
 ---
 
 El laboratorio de las dos primeras partes tiene tres VMs, lk1 a lk3, con
