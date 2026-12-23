@@ -122,7 +122,7 @@ impl Federated<'_> {
             Err(_) => return Vec::new(),
         };
         let c = cluster.clone();
-        let results = crate::kube::ha::wait_for(async move {
+        let results = crate::kube::ha::wait_for(cluster.stopping(), async move {
             let path = format!("{PREFIX}{SELECT_PATH}");
             let calls = addrs.into_iter().map(|addr| {
                 let (c, payload, path) = (c.clone(), payload.clone(), path.clone());
