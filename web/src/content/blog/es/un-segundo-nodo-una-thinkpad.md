@@ -1,13 +1,12 @@
 ---
 title: "Un segundo nodo: una ThinkPad, un puerto USB flojo y una pila CMOS gastada"
 description: "Sumamos una ThinkPad Yoga 12 al homelab con Proxmox: votos de quórum, un adaptador USB-Ethernet que se caía y una VM que no podía migrar en vivo."
-date: 2026-12-23
+date: 2026-12-23T11:00:00Z
 tags: [home lab, proxmox, hardware, ha]
 docs: [ha, multi-node]
 lang: es
 translation: a-second-node-a-thinkpad
 series: homelab
-draft: true
 ---
 
 En la parte anterior, una MacBook Pro de 2012 quedó corriendo Proxmox y tres
