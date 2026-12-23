@@ -47,6 +47,10 @@ export const series = {
     en: { title: 'Post-quantum litek8s', description: 'Keeping recorded cluster traffic secret after quantum computers arrive: the API server first, then the overlay between nodes.' },
     es: { title: 'litek8s post-cuántico', description: 'Que el tráfico grabado de un clúster siga siendo secreto cuando lleguen los ordenadores cuánticos: primero el API server, luego el overlay entre nodos.' },
   },
+  homelab: {
+    en: { title: 'A home lab from what was in the drawer', description: 'A 2012 MacBook Pro and an old ThinkPad running Proxmox and a replicated litek8s control plane, and the bugs a real cluster turned up.' },
+    es: { title: 'Un homelab con lo que había en el cajón', description: 'Una MacBook Pro de 2012 y una ThinkPad vieja con Proxmox y un control plane de litek8s replicado, y los bugs que destapó un cluster real.' },
+  },
 } as const satisfies Record<string, Record<Lang, { title: string; description: string }>>;
 
 export type SeriesId = keyof typeof series;
