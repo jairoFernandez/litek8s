@@ -111,6 +111,20 @@ pub struct Cluster {
     me: std::sync::Weak<Cluster>,
     /// Mirrors `runtime_config().elect(..)`, which openraft does not report.
     elections: std::sync::atomic::AtomicBool,
+    /// Set once the server stops (its [`StopGuard`] is dropped): no
+    /// [`wait_for`] blocks from then on.
+    stopping: watch::Sender<bool>,
+}
+
+/// Stops the server's waits on the cluster when dropped. `serve` holds
+/// it: a server dropped while a thread is blocked in [`wait_for`] would
+/// otherwise keep its runtime from shutting down.
+pub struct StopGuard(Arc<Cluster>);
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        self.0.stopping.send_replace(true);
+    }
 }
 
 /// What a joining server needs to be one of the cluster's servers.
@@ -393,6 +407,7 @@ impl Cluster {
             started: std::time::Instant::now(),
             me: me.clone(),
             elections: std::sync::atomic::AtomicBool::new(true),
+            stopping: watch::channel(false).0,
         });
         if migrated {
             // Members that join later must get the moved objects: they only
@@ -812,6 +827,15 @@ impl Cluster {
         let _ = self.raft.shutdown().await;
     }
 
+    pub(crate) fn stopping(&self) -> &watch::Sender<bool> {
+        &self.stopping
+    }
+
+    /// Held while the server runs; see [`StopGuard`].
+    pub fn stop_guard(self: &Arc<Self>) -> StopGuard {
+        StopGuard(self.clone())
+    }
+
     pub fn runtime(&self) -> &tokio::runtime::Handle {
         &self.runtime
     }
@@ -826,7 +850,8 @@ impl Replicator for Cluster {
         let leader_only = LEADER_ONLY.try_with(|_| ()).is_ok();
         let shutting_down = || StoreError::Unavailable("this server is shutting down".into());
         let Some(me) = self.me.upgrade() else { return Err(shutting_down()) };
-        wait_for(async move { me.propose(mutation, leader_only).await }).unwrap_or_else(|| Err(shutting_down()))
+        let stopping = me.stopping.clone();
+        wait_for(&stopping, async move { me.propose(mutation, leader_only).await }).unwrap_or_else(|| Err(shutting_down()))
     }
 }
 
@@ -835,7 +860,13 @@ impl Replicator for Cluster {
 /// Inside a runtime the future runs as a task of it, so a runtime that
 /// shuts down meanwhile cancels it (`None`): polled from this thread
 /// instead, its timers would panic once the runtime's timer is gone.
-pub(crate) fn wait_for<F>(f: F) -> Option<F::Output>
+///
+/// `None` too once `stopping` is set. A worker blocked here has handed
+/// its core to a new thread; once the runtime shuts down no new thread
+/// starts, and the task, queued on that core, never runs. With every
+/// worker blocked so, the runtime never finishes shutting down: its tasks
+/// (listeners, the Raft runtime) live on.
+pub(crate) fn wait_for<F>(stopping: &watch::Sender<bool>, f: F) -> Option<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
@@ -845,11 +876,28 @@ where
             panic!("a replicated store needs the multi-threaded tokio runtime")
         }
         Ok(handle) => {
+            let mut stop = stopping.subscribe();
+            if *stop.borrow_and_update() {
+                return None;
+            }
             let task = handle.spawn(f);
-            match tokio::task::block_in_place(|| handle.block_on(task)) {
-                Ok(out) => Some(out),
-                Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-                Err(_) => None,
+            let abort = task.abort_handle();
+            let done = tokio::task::block_in_place(|| {
+                handle.block_on(async {
+                    tokio::select! {
+                        r = task => Some(r),
+                        _ = stop.wait_for(|s| *s) => None,
+                    }
+                })
+            });
+            match done {
+                Some(Ok(out)) => Some(out),
+                Some(Err(e)) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+                Some(Err(_)) => None,
+                None => {
+                    abort.abort();
+                    None
+                }
             }
         }
         // Outside the runtime (a plain thread): drive it on a small one;
@@ -1247,5 +1295,51 @@ mod tests {
             t.await.unwrap();
         }
         assert!(fetches.load(Ordering::SeqCst) <= 3, "{} fetches", fetches.load(Ordering::SeqCst));
+    }
+
+    /// A runtime whose workers are all blocked in `wait_for` as it shuts
+    /// down still drops its tasks once the server stops. Without the stop
+    /// signal some of these runtimes never did (their listener task, here
+    /// `Sentinel`, lived on).
+    #[test]
+    fn wait_for_does_not_hold_a_runtime_that_shuts_down() {
+        struct Sentinel(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Sentinel {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let mut stuck = 0;
+        for _ in 0..300 {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+            let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let sentinel = Sentinel(dropped.clone());
+            rt.spawn(async move {
+                let _sentinel = sentinel;
+                std::future::pending::<()>().await
+            });
+            let stopping = Arc::new(watch::channel(false).0);
+            for _ in 0..8 {
+                let stopping = stopping.clone();
+                rt.spawn(async move {
+                    loop {
+                        wait_for(&stopping, tokio::time::sleep(Duration::from_micros(100)));
+                        tokio::task::yield_now().await;
+                    }
+                });
+            }
+            std::thread::sleep(Duration::from_millis(3));
+            stopping.send_replace(true);
+            rt.shutdown_background();
+            let start = std::time::Instant::now();
+            while !dropped.load(Ordering::SeqCst) {
+                if start.elapsed() > Duration::from_secs(2) {
+                    stuck += 1;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(stuck, 0, "{stuck} of 300 runtimes kept their tasks after shutting down");
     }
 }

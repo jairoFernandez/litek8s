@@ -520,6 +520,7 @@ pub async fn serve(mut config: ApiServerConfig) -> Result<()> {
     let node_name = config.node_name.clone().unwrap_or_else(super::agent::default_node_name);
     let mut main_listener = Some(listener);
     let mut serving = None;
+    let mut _stop_guard = None;
     if ha_mode {
         let dir = config.data_dir.clone().unwrap_or_default();
         let advertise = config.advertise_address.clone().unwrap_or_else(|| node_ip.clone());
@@ -547,6 +548,7 @@ pub async fn serve(mut config: ApiServerConfig) -> Result<()> {
         };
         let ca = state.tls().map(|t| t.ca_pem().to_string()).context("HA needs TLS between servers, and TLS is disabled")?;
         let cluster = super::ha::Cluster::start(&opts, state.store_arc(), &ca, state.join_secret()).await?;
+        _stop_guard = Some(cluster.stop_guard());
         state.store.set_replicator(cluster.clone());
         let _ = state.ha.set(cluster.clone());
         raft_listener.set_nonblocking(true)?;

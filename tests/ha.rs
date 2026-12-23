@@ -33,24 +33,13 @@ impl Server {
     }
 
     fn launch(name: &str, dir: &Path, port: u16, raft_port: u16, init: bool, join: Option<(&str, &str)>, obs: Option<ObsConfig>) -> Self {
-        // A killed server's sockets close as its runtimes wind down in the
-        // background: its Raft listener goes only once the main runtime's
-        // workers have dropped the task that owns the Raft runtime, and that
-        // runtime's workers then drop the listener. Instant on a laptop, even
-        // loaded, but over 5 s now and then on CI runners.
-        // A real server is a process: its exit frees the ports at once.
+        // A restarted server comes back on its ports; `kill` returned once
+        // they were free.
         let bind = |p: u16| {
             if p == 0 {
                 return reserve_port();
             }
-            let deadline = Instant::now() + ELECTION;
-            loop {
-                match std::net::TcpListener::bind(("127.0.0.1", p)) {
-                    Ok(l) => return l,
-                    Err(e) if Instant::now() > deadline => panic!("cannot bind 127.0.0.1:{p}: {e}"),
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
-                }
-            }
+            std::net::TcpListener::bind(("127.0.0.1", p)).unwrap_or_else(|e| panic!("cannot bind 127.0.0.1:{p}: {e}"))
         };
         let listener = bind(port);
         let raft_listener = bind(raft_port);
@@ -110,12 +99,27 @@ impl Server {
     }
 
     /// Kill it: every task and connection of the server goes at once.
+    /// Returns once its ports are free, which is when its runtimes have
+    /// dropped their tasks (the main runtime's workers drop the task that
+    /// owns the Raft runtime, whose workers drop the Raft listener). A
+    /// restarted server rebinds the ports, and must not find the killed
+    /// one still at work on the same data directory. A real server is a
+    /// process: its exit frees everything at once.
     fn kill(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(thread) = self.thread.take() else { return };
+        let _ = thread.join();
+        if std::thread::panicking() {
+            return;
+        }
+        let deadline = Instant::now() + ELECTION;
+        for port in [self.port(), self.raft_port] {
+            while std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+                assert!(Instant::now() < deadline, "{} still holds 127.0.0.1:{port} {ELECTION:?} after it was killed", self.name);
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 
