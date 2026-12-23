@@ -1744,8 +1744,7 @@ async fn ha_route(state: &Arc<ApiState>, cluster: &super::ha::Cluster, path: &st
                 None if now >= deadline => return barrier().await,
                 None => {}
             }
-            let mut metrics = cluster.raft.metrics();
-            let _ = tokio::time::timeout(Duration::from_millis(300), metrics.changed()).await;
+            cluster.raft_changed(Duration::from_millis(300)).await;
         }
     }
     if req.method == Method::GET && !rest.is_empty() && group != "agent.litek8s.dev" {

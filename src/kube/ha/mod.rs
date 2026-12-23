@@ -509,6 +509,17 @@ impl Cluster {
         *self.leader.borrow()
     }
 
+    /// Wait until Raft's state changes (an election ends, a leader is
+    /// heard) or `max` passes. `Raft::metrics()` clones a receiver openraft
+    /// never marks as seen, so its `changed()` returns at once: without
+    /// marking the current state seen first, a loop waiting for a leader
+    /// spins a core.
+    pub async fn raft_changed(&self, max: Duration) {
+        let mut m = self.raft.metrics();
+        m.borrow_and_update();
+        let _ = tokio::time::timeout(max, m.changed()).await;
+    }
+
     pub fn leader_id(&self) -> Option<u64> {
         self.raft.metrics().borrow().current_leader
     }
@@ -621,8 +632,7 @@ impl Cluster {
             }
             let Some(addr) = leader.and_then(|l| self.raft_addr_of(l)) else {
                 // No leader (an election): wait for one.
-                let mut m = self.raft.metrics();
-                let _ = tokio::time::timeout(Duration::from_millis(200).min(remaining), m.changed()).await;
+                self.raft_changed(Duration::from_millis(200).min(remaining)).await;
                 continue;
             };
             match self.peers.call_json_on::<ProposeAnswer>(net::Lane::Raft, &addr, Method::POST, "/propose", &cmd, remaining).await {
@@ -675,8 +685,7 @@ impl Cluster {
                 Err(e) if tokio::time::Instant::now() >= deadline => return Err(e),
                 Err(_) => {}
             }
-            let mut m = self.raft.metrics();
-            let _ = tokio::time::timeout(Duration::from_millis(200), m.changed()).await;
+            self.raft_changed(Duration::from_millis(200)).await;
         }
     }
 
